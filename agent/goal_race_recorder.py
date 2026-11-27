@@ -42,13 +42,16 @@ p on Yes is an ask at 1-p on No). So the book rows and price changes are kept
 for the first token only, and trades for both.
 
 Every row carries `rt`, the local receive time in ms, taken when the message
-came off its socket. Book rows also carry the exchange's own `ts`.
+came off its socket. Book rows also carry the exchange's own `ts`. The sports
+feed runs in a process of its own, so a burst of book changes at a goal can
+never delay the score message's receive time.
 
 Files: data/race_tape/<UTC day>/
   meta.jsonl.gz      one row per token: day index, token, market, game, family,
                      question, outcomes, item, line, kick-off, home, away, delay
-  HH.jsonl.gz        the hour's rows: sp (one sports message, as sent), book, pc,
-                     trade, tick, res, note (subscriptions, errors, loop lag)
+  HH.jsonl.gz        the hour's market rows: book, pc, trade, tick, res, note
+                     (subscriptions, errors, loop lag)
+  sp-HH.jsonl.gz     the hour's sports messages (sp), as sent, from the sports process
   outcomes.jsonl.gz  --settle: token 0's result once its market closed
 
     python goal_race_recorder.py                 # the daemon
@@ -61,8 +64,11 @@ import argparse
 import asyncio
 import json
 import logging
+import multiprocessing
 import os
+import queue
 import shutil
+import signal
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -266,18 +272,23 @@ class Recorder:
         self.mirror: set[str] = set()        # every market's second token
 
     def on_sports(self, d: dict, rt: int) -> None:
+        """A sports message read in this process: its row, then what it says."""
         self.tape.write("sp", dict(d), rt)
+        self.on_sport_state(d.get("gameId"), rt, d.get("live"), d.get("ended"), d.get("period"))
+
+    def on_sport_state(self, gid, rt: int, live, ended, period) -> None:
+        """What a sports message says about its game; the row itself was written by
+        whoever read it (the sports process, in the daemon)."""
         self.sports_n += 1
-        gid = d.get("gameId")
         if gid is None:
             return
         g, t = f"g:{gid}", rt / 1000.0
         self.seen[g] = t
-        if d.get("ended") is True:
+        if ended is True:
             self.ended_at.setdefault(g, t)
-        elif d.get("live") is True:
+        elif live is True:
             self.live[g] = t
-        if str(d.get("period") or "").upper() in SOCCER_PERIODS:
+        if str(period or "").upper() in SOCCER_PERIODS:
             self.soccerish.add(g)
 
     def on_market(self, ev: dict, rt: int) -> None:
@@ -380,15 +391,16 @@ def _now_ms() -> int:
     return int(time.time() * 1000)
 
 
-async def sports(rec: Recorder, stop: asyncio.Event) -> None:
-    """The sports feed, reconnecting until told to stop."""
+async def sports(on_msg, note, stop: asyncio.Event, on_up=None) -> None:
+    """The sports feed, reconnecting until told to stop. on_msg(dict, rt) for each
+    message, note(dict) for the connection's own news, on_up() on each connect."""
     while not stop.is_set():
         try:
             async with websockets.connect(SPORTS_WS, open_timeout=20, ping_interval=None,
                                           max_size=2 ** 22) as ws:
-                rec.tape.write("note", {"feed": "sports", "up": 1})
-                if rec.sports_since is None:
-                    rec.sports_since = time.time()
+                note({"feed": "sports", "up": 1})
+                if on_up:
+                    on_up()
                 while not stop.is_set():
                     try:
                         msg = await asyncio.wait_for(ws.recv(), timeout=SPORTS_IDLE_S)
@@ -406,14 +418,90 @@ async def sports(rec: Recorder, stop: asyncio.Event) -> None:
                         continue
                     for d in payload if isinstance(payload, list) else [payload]:
                         if isinstance(d, dict):
-                            rec.on_sports(d, rt)
+                            on_msg(d, rt)
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001 - a dropped connection is retried
             if not stop.is_set():
                 log.warning("sports websocket: %r; reconnecting", e)
-                rec.tape.write("note", {"feed": "sports", "err": repr(e)[:200]})
+                note({"feed": "sports", "err": repr(e)[:200]})
                 await asyncio.sleep(3)
+
+
+# ── the sports process ───────────────────────────────────────────────────────
+# The market channel can deliver hundreds of messages a second when a goal moves
+# every line of a game at once. In one event loop, the score message would wait
+# behind them, and its receive time, the one number this test is about, would be
+# late. So the sports feed runs in a process of its own. It writes its rows to
+# sp-HH.jsonl.gz and tells the recorder what each message said through a queue.
+
+async def _sports_child(root: str, q) -> None:
+    tape = Tape(root, prefix="sp-")
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            loop.add_signal_handler(sig, stop.set)
+        except (NotImplementedError, RuntimeError):
+            pass
+
+    def on_msg(d: dict, rt: int) -> None:
+        tape.write("sp", dict(d), rt)
+        try:
+            q.put_nowait((d.get("gameId"), rt, d.get("live"), d.get("ended"), d.get("period")))
+        except Exception:  # noqa: BLE001 - a full or broken queue must not stop the recording
+            pass
+
+    def on_up() -> None:
+        try:
+            q.put_nowait(("up", time.time()))
+        except Exception:  # noqa: BLE001
+            pass
+
+    task = asyncio.create_task(sports(on_msg, lambda n: tape.write("note", n), stop, on_up))
+    try:
+        await stop.wait()
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        tape.close()
+
+
+def sports_process(root: str, q) -> None:
+    """The sports process's entry point."""
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s [sports] %(message)s")
+    asyncio.run(_sports_child(root, q))
+
+
+def start_sports(root: str):
+    ctx = multiprocessing.get_context("spawn")
+    q = ctx.Queue(maxsize=20_000)              # macOS caps a semaphore at 32,767
+    p = ctx.Process(target=sports_process, args=(root, q), name="goal-race-sports", daemon=True)
+    p.start()
+    return p, q
+
+
+async def drain_sports(rec: Recorder, root: str, stop: asyncio.Event, proc: list) -> None:
+    """Twice a second, what the sports process heard; it is restarted if it died."""
+    while not stop.is_set():
+        await asyncio.sleep(0.5)
+        p, q = proc
+        for _ in range(100_000):
+            try:
+                item = q.get_nowait()
+            except queue.Empty:
+                break
+            except (OSError, EOFError, ValueError):
+                break
+            if item and item[0] == "up":
+                if rec.sports_since is None:
+                    rec.sports_since = item[1]
+                continue
+            rec.on_sport_state(*item)
+        if not p.is_alive() and not stop.is_set():
+            log.warning("the sports process died (exit %s); restarting it", p.exitcode)
+            rec.tape.write("note", {"feed": "sports", "died": p.exitcode})
+            proc[:] = list(start_sports(root))
 
 
 async def market(rec: Recorder, tokens: list[str], stop: asyncio.Event) -> None:
@@ -488,7 +576,9 @@ async def run(minutes: float | None, root: str = ROOT) -> None:
     session = requests.Session()
     loop = asyncio.get_running_loop()
     stop = asyncio.Event()
-    side = [asyncio.create_task(sports(rec, stop)), asyncio.create_task(lag_monitor(rec, stop))]
+    proc = list(start_sports(root))
+    side = [asyncio.create_task(drain_sports(rec, root, stop, proc)),
+            asyncio.create_task(lag_monitor(rec, stop))]
     deadline = time.time() + minutes * 60 if minutes else None
     last_log = 0.0
     try:
@@ -523,6 +613,10 @@ async def run(minutes: float | None, root: str = ROOT) -> None:
         for t in tasks:
             t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        p = proc[0]
+        if p.is_alive():
+            p.terminate()                          # SIGTERM: it flushes its rows and exits
+            await loop.run_in_executor(None, p.join, 15)
         rec.tape.close()
         log.info("stopped; rows %s, sports messages %d", rec.tape.counts, rec.sports_n)
 

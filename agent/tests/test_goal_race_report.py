@@ -36,7 +36,8 @@ ROWS = [
     sp(1100, "1-0", 22),                                   # t0: Werder score
     {"k": "trade", "rt": 1_101_500, "i": 0, "ts": 1_101_460, "p": 0.44, "s": 100, "side": "BUY", "fee": 1000},
     pc(1102.0, 0, 0.42, 0.0, "SELL", 0.40, 0.44),          # the old ask goes
-    pc(1103.0, 0, 0.60, 50.0, "BUY", 0.60, 0.62),          # the book has repriced: half the move at +3 s
+    dict(pc(1103.5, 0, 0.60, 50.0, "BUY", 0.60, 0.62), ts=1_102_960),   # repriced at +3 s on the
+                                                            # exchange's clock, read 0.5 s late
     pc(1104.0, 4, 0.55, 0.0, "SELL", 0.98, 0.99),          # the decided Over's cheap ask goes at +4 s
     sp(1160, "1-0", 23),
     {"k": "note", "rt": 1_160_100, "lag_ms": 3.5, "n": 120},
@@ -45,6 +46,7 @@ ROWS = [
 
 
 def write_day(tmp, rows=ROWS, meta=META):
+    """Market rows in 18.jsonl.gz, sports rows in sp-18.jsonl.gz, as the recorder writes them."""
     d = os.path.join(tmp, "2026-11-28")
     os.makedirs(d)
     with gzip.open(os.path.join(d, "meta.jsonl.gz"), "wt") as f:
@@ -52,7 +54,12 @@ def write_day(tmp, rows=ROWS, meta=META):
             f.write(json.dumps(m) + "\n")
     with gzip.open(os.path.join(d, "18.jsonl.gz"), "wt") as f:
         for r in rows:
-            f.write(json.dumps(r) + "\n")
+            if r["k"] != "sp":
+                f.write(json.dumps(r) + "\n")
+    with gzip.open(os.path.join(d, "sp-18.jsonl.gz"), "wt") as f:
+        for r in rows:
+            if r["k"] == "sp":
+                f.write(json.dumps(r) + "\n")
     return d
 
 
@@ -64,13 +71,14 @@ def test_a_goal_measured_on_the_scorer_and_the_decided_over(tmp_path):
     assert g["primary"] and not g["reverted"]
     assert abs(g["mid_pre"] - 0.41) < 1e-9 and abs(g["mid_post"] - 0.61) < 1e-9
     assert g["lead_s"] == 3.0                               # the score message came 3 s before the reprice
+    assert g["lead_rt"] == 3.5                              # on our late receive time it looks 0.5 s later
     assert g["stale_usd"] == 128.0                          # 0.42 x 200 + 0.44 x 100 still there at +1.3 s
     edge = (0.61 - 0.42 - rep.fee(0.42)) * 200 + (0.61 - 0.44 - rep.fee(0.44)) * 100
     assert abs(g["stale_edge_usd"] - round(edge, 2)) < 1e-6
     assert g["taken_after_usd"] == 44.0 and g["taken_after_first_s"] == 1.5
     assert g["over"]["usd_arrive"] == 55.0 and g["over"]["gone_s"] == 4.0
     assert "btts" not in g                                  # Gladbach have not scored
-    assert extra["lag_ms"] == [3.5] and extra["feed_ms"] == [40]
+    assert extra["lag_ms"] == [3.5] and extra["feed_ms"] == [40] and extra["off_ms"] == [40]
 
 
 def test_reverted_jumps_and_stale_previous_messages():

@@ -137,8 +137,9 @@ class Tape:
     current hour is readable while it is written and a crash loses at most the
     last FLUSH_S of events (gzip readers join the members transparently)."""
 
-    def __init__(self, root: str = ROOT, levels: int = LEVELS):
+    def __init__(self, root: str = ROOT, levels: int = LEVELS, prefix: str = ""):
         self.root, self.day, self.hour = root, None, None
+        self.prefix = prefix                          # hour files are <prefix>HH.jsonl.gz
         self.levels = levels                          # book rows keep this many levels a side
         self.index: dict[str, int] = {}
         self.path: str | None = None
@@ -169,7 +170,7 @@ class Tape:
         if hour != self.hour or self.path is None:
             self.flush()
             self.hour = hour
-            self.path = os.path.join(self._day_dir(self.day), f"{hour}.jsonl.gz")
+            self.path = os.path.join(self._day_dir(self.day), f"{self.prefix}{hour}.jsonl.gz")
         self._until = (now.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)).timestamp()
 
     def roll(self) -> float:

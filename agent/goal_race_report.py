@@ -22,9 +22,17 @@ BOOK     The scorer's moneyline Yes token: the moneyline market whose item is th
 PRIMARY  The book was two-sided at t0 - 15 s with a spread of at most 5pp, and
          the mid moved at least MIN_MOVE between t0 - 15 s and t0 + 120 s.
 
-MEASURE  lead_s = t_half - t0. t_half is the first receive time in
-         [t0 - 60 s, t0 + 60 s] at which the mid has covered half its move.
-         Positive means the score message came first.
+MEASURE  lead_s = t_half - t0. t_half is the first moment in
+         [t0 - 60 s, t0 + 60 s] at which the mid has covered half its move, on
+         the exchange's clock: the `ts` of the price change that got it there,
+         moved onto ours by the day's median (rt - ts) of price changes. When
+         our event loop is busy, the market rows' own receive times run late; the
+         exchange's timestamps do not. t0 needs no such care, because the sports
+         feed runs in a process of its own. lead_rt is the same on our receive
+         times, reported beside it. Positive means the score message came first.
+         (Amended 2026-11-27, before any race tape was read: the first version
+         used receive times for the book. The server's first minutes showed
+         event-loop stalls of up to 110 ms.)
 
 VERDICT  Median lead_s over the primary goals, with a 95% CI by bootstrap over
          games:
@@ -102,11 +110,16 @@ def read_meta(d: str) -> dict:
     return out
 
 
-def iter_rows(d: str):
-    """Every row of a day in receive order. A file still being written can end
-    in a cut gzip member: what came before it is kept."""
+MARKET_FILE = re.compile(r"^\d{2}\.jsonl\.gz$")
+SPORTS_FILE = re.compile(r"^sp-\d{2}\.jsonl\.gz$")
+
+
+def iter_rows(d: str, pattern=MARKET_FILE):
+    """Every row of a day's market files (or, with SPORTS_FILE, its sports files)
+    in receive order. A file still being written can end in a cut gzip member:
+    what came before it is kept."""
     for name in sorted(os.listdir(d)):
-        if not (name[:2].isdigit() and name.endswith(".jsonl.gz")):
+        if not pattern.match(name):
             continue
         with gzip.open(os.path.join(d, name), "rt") as f:
             try:
@@ -238,17 +251,26 @@ class Book:
 
 
 def measure_day(d: str) -> tuple[list[dict], dict]:
+    """Every goal of one day, measured. Book times are the exchange's (`ts`) moved
+    onto our clock by the day's median rt - ts of price changes, so a row we read
+    late still counts at the moment it happened. Rows without `ts` keep `rt`."""
     meta = read_meta(d)
     by_game: dict[str, list] = defaultdict(list)
     for m in meta.values():
         by_game[m.get("game")].append(m)
-    sp, lag, feed = [], [], []
+    sp, lag, feed, offs = [], [], [], []
     for r in iter_rows(d):
         k = r.get("k")
-        if k == "sp":
+        if k == "pc":
+            if r.get("ts") and len(offs) < 500_000:
+                offs.append(r["rt"] - r["ts"])
+        elif k == "sp":                               # the first hours of 11-27 kept them here
             sp.append(r)
         elif k == "note" and "lag_ms" in r:
             lag.append(r["lag_ms"])
+    off_ms = statistics.median(offs) if offs else 0.0
+    sp += [r for r in iter_rows(d, SPORTS_FILE) if r.get("k") == "sp"]
+    sp.sort(key=lambda r: r.get("rt", 0))
     goals, skipped = find_goals(sp, set(by_game))
     watch: dict[int, list] = defaultdict(list)       # token -> [(goal index, key)]
     heap: list = []
@@ -266,7 +288,8 @@ def measure_day(d: str) -> tuple[list[dict], dict]:
     books: dict[int, Book] = defaultdict(Book)
     for r in iter_rows(d):
         rt = r.get("rt", 0) / 1000.0
-        while heap and heap[0][0] <= rt:
+        tx = (r["ts"] + off_ms) / 1000.0 if r.get("ts") else rt      # when it happened, on our clock
+        while heap and heap[0][0] <= tx:
             _, gi, key, label, i = heapq.heappop(heap)
             goals[gi]["snaps"].setdefault(key, {})[label] = books[i].snap()
         i = r.get("i")
@@ -278,20 +301,21 @@ def measure_day(d: str) -> tuple[list[dict], dict]:
                 feed.append(r["rt"] - r["ts"])
             for gi, key in watch[i]:
                 t0 = goals[gi]["t0"]
-                if t0 - WIN_PRE <= rt <= t0 + WIN_POST:
-                    goals[gi]["trades"][key].append((rt - t0, r.get("p"), r.get("s"), r.get("side")))
+                if t0 - WIN_PRE <= tx <= t0 + WIN_POST:
+                    goals[gi]["trades"][key].append((tx - t0, r.get("p"), r.get("s"), r.get("side")))
             continue
         if k not in ("book", "pc"):
             continue
         books[i].apply(r)
         for gi, key in watch[i]:
             t0 = goals[gi]["t0"]
-            if t0 - WIN_PRE <= rt <= t0 + WIN_POST:
-                goals[gi]["series"][key].append((rt - t0, books[i].bb, books[i].ba))
+            if t0 - WIN_PRE <= tx <= t0 + WIN_POST:
+                goals[gi]["series"][key].append((tx - t0, books[i].bb, books[i].ba, rt - t0))
     while heap:                                       # checks after the last row: the book as it ended
         _, gi, key, label, i = heapq.heappop(heap)
         goals[gi]["snaps"].setdefault(key, {})[label] = books[i].snap()
-    return [summarise(g) for g in goals], {"skipped": skipped, "lag_ms": lag, "feed_ms": feed}
+    return ([summarise(g) for g in goals],
+            {"skipped": skipped, "lag_ms": lag, "feed_ms": feed, "off_ms": [off_ms] if offs else []})
 
 
 def summarise(g: dict) -> dict:
@@ -307,12 +331,12 @@ def summarise(g: dict) -> dict:
     out["move"] = (mq - mp) if (mp is not None and mq is not None) else None
     out["primary"] = bool(out["ml"] and not g["reverted"] and mp is not None and mq is not None
                           and out["spread_pre"] <= MAX_SPREAD + 1e-9 and out["move"] >= MIN_MOVE)
-    out["lead_s"] = None
+    out["lead_s"] = out["lead_rt"] = None
     if out["move"] is not None and out["move"] > 0:
         half = mp + out["move"] / 2
-        for t, bb, ba in g["series"].get("ml", []):
+        for t, bb, ba, t_rt in g["series"].get("ml", []):
             if bb > 0 and 0 < ba < 1 and ba > bb and (bb + ba) / 2 >= half - 1e-9:
-                out["lead_s"] = round(t, 3)
+                out["lead_s"], out["lead_rt"] = round(t, 3), round(t_rt, 3)
                 break
     out["mids"] = {lab: (s.get(lab) or {}).get("mid") for lab in CHECKS}
     arr = s.get("arrive") or {}
@@ -330,7 +354,7 @@ def summarise(g: dict) -> dict:
         sk = g["snaps"].get(key, {})
         lv = [(p, z) for p, z in (sk.get("arrive") or {}).get("asks", []) if p <= DECIDED_MAX]
         gone = None
-        for t, bb, ba in g["series"].get(key, []):
+        for t, bb, ba, _rt in g["series"].get(key, []):
             if t >= 0 and (ba == 0 or ba > DECIDED_MAX):
                 gone = round(t, 3)
                 break
@@ -392,6 +416,10 @@ def report(rows: list[dict], extra: dict) -> str:
           f"p75 {q(leads, .75):+.2f}  p90 {q(leads, .9):+.2f}")
         w(f"  share with lead > {ARRIVE_S}s: {sum(x > ARRIVE_S for x in leads) / len(leads):.0%}   "
           f"> 0: {sum(x > 0 for x in leads) / len(leads):.0%}")
+    lrt = [r["lead_rt"] for r in prim if r.get("lead_rt") is not None]
+    if lrt:
+        w(f"lead_rt (our receive times for the book too): median {q(lrt, .5):+.2f}  "
+          f"p25 {q(lrt, .25):+.2f}  p75 {q(lrt, .75):+.2f}")
     st = [r for r in prim if r.get("stale_usd") is not None]
     if st:
         w(f"old asks on the scorer at t0+{ARRIVE_S}s (<= mid_post - {EDGE:.0%}): "
@@ -419,6 +447,8 @@ def report(rows: list[dict], extra: dict) -> str:
     if extra.get("feed_ms"):
         f = extra["feed_ms"]
         w(f"market feed rt - ts (ms): p10 {q(f, .1)}  median {q(f, .5)}  p90 {q(f, .9)}  n {len(f)}")
+    if extra.get("off_ms"):
+        w(f"price-change rt - ts, the day's median (ms): {', '.join(f'{x:.0f}' for x in extra['off_ms'])}")
     if extra.get("lag_ms"):
         lg = extra["lag_ms"]
         w(f"event loop worst lag a minute (ms): median {q(lg, .5)}  p90 {q(lg, .9)}  max {max(lg)}")
@@ -431,14 +461,17 @@ def main() -> None:
     ap.add_argument("--days", nargs="*")
     ap.add_argument("--out", default=None, help="write the goal rows here as JSON")
     a = ap.parse_args()
+    if not os.path.isdir(a.root):
+        raise SystemExit(f"no race tape at {a.root}")
     days = a.days or sorted(x for x in os.listdir(a.root) if re.match(r"\d{4}-\d{2}-\d{2}$", x))
-    rows, extra = [], {"skipped": Counter(), "lag_ms": [], "feed_ms": []}
+    rows, extra = [], {"skipped": Counter(), "lag_ms": [], "feed_ms": [], "off_ms": []}
     for day in days:
         r, e = measure_day(os.path.join(a.root, day))
         rows += r
         extra["skipped"].update(e["skipped"])
         extra["lag_ms"] += e["lag_ms"]
         extra["feed_ms"] += e["feed_ms"]
+        extra["off_ms"] += e["off_ms"]
         print(f"{day}: {len(r)} goals", flush=True)
     print(report(rows, extra))
     if a.out:
