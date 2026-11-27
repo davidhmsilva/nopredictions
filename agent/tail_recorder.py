@@ -68,8 +68,13 @@ LEVELS = 10
 FLUSH_S = 30
 
 
+def _clock() -> float:
+    """The one clock every row is stamped with (tests replace it)."""
+    return time.time()
+
+
 def utc_now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.fromtimestamp(_clock(), timezone.utc)
 
 
 def _iso(d: datetime) -> str:
@@ -140,6 +145,7 @@ class Tape:
         self.buf: list[str] = []
         self.last_flush = time.time()
         self.counts: dict[str, int] = {}
+        self._until = 0.0                             # when the current hour file ends, epoch s
 
     def _day_dir(self, day: str) -> str:
         d = os.path.join(self.root, day)
@@ -164,6 +170,15 @@ class Tape:
             self.flush()
             self.hour = hour
             self.path = os.path.join(self._day_dir(self.day), f"{hour}.jsonl.gz")
+        self._until = (now.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)).timestamp()
+
+    def roll(self) -> float:
+        """The hour file and the index of now, at the cost of one clock read unless
+        the hour has changed. Returns the clock read."""
+        t = _clock()
+        if t >= self._until:
+            self._roll(datetime.fromtimestamp(t, timezone.utc))
+        return t
 
     def register(self, markets: list[dict]) -> None:
         self._roll(utc_now())
@@ -182,12 +197,11 @@ class Tape:
     def write(self, kind: str, row: dict, rt: int | None = None) -> None:
         """One row. `rt` is the receive time in ms when the caller took it off the
         socket; without it, the time of this call."""
-        now = utc_now()
-        self._roll(now)
-        row["k"], row["rt"] = kind, rt if rt is not None else int(now.timestamp() * 1000)
+        t = self.roll()
+        row["k"], row["rt"] = kind, rt if rt is not None else int(t * 1000)
         self.buf.append(json.dumps(row, separators=(",", ":")))
         self.counts[kind] = self.counts.get(kind, 0) + 1
-        if time.time() - self.last_flush > FLUSH_S:
+        if t - self.last_flush > FLUSH_S:
             self.flush()
 
     def flush(self) -> None:
@@ -216,7 +230,7 @@ def handle(tape: Tape, ev: dict, rt: int | None = None) -> None:
     """One websocket event into one or more tape rows, all stamped with `rt`, the
     message's receive time. Unknown tokens are dropped."""
     kind = ev.get("event_type")
-    tape._roll(utc_now())          # the index must be the day the row is written in: at midnight it empties
+    tape.roll()                    # the index must be the day the row is written in: at midnight it empties
     idx = tape.index
     if kind == "book" or (kind is None and "bids" in ev):
         i = idx.get(str(ev.get("asset_id")))

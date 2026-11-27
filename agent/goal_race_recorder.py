@@ -417,36 +417,49 @@ async def sports(rec: Recorder, stop: asyncio.Event) -> None:
 
 
 async def market(rec: Recorder, tokens: list[str], stop: asyncio.Event) -> None:
-    """One market connection for a fixed set of tokens, reconnecting until told to stop."""
+    """One market connection for a fixed set of tokens, reconnecting until told to
+    stop. The reader does nothing but read; a side task pings every PING_S and
+    closes the connection when nothing, PONG included, has come for DEAD_S."""
     sub = json.dumps({"assets_ids": tokens, "type": "market", "custom_feature_enabled": True})
     while not stop.is_set():
+        dead = [False]
         try:
             async with websockets.connect(WS_URL, open_timeout=20, ping_interval=None,
-                                          max_size=2 ** 24) as ws:
+                                          max_size=2 ** 24, close_timeout=5) as ws:
                 await ws.send(sub)
-                last_ping = last_seen = time.time()
-                while not stop.is_set():
-                    now = time.time()
-                    if now - last_ping >= PING_S:
-                        await ws.send("PING")
-                        last_ping = now
-                    if now - last_seen > DEAD_S:
-                        raise ConnectionError(f"market channel silent for {DEAD_S}s")
-                    try:
-                        msg = await asyncio.wait_for(ws.recv(), timeout=2)
-                    except asyncio.TimeoutError:
-                        continue
-                    rt = _now_ms()
-                    last_seen = time.time()
-                    if msg == "PONG":
-                        continue
-                    try:
-                        payload = json.loads(msg)
-                    except ValueError:
-                        continue
-                    for ev in payload if isinstance(payload, list) else [payload]:
-                        if isinstance(ev, dict):
-                            rec.on_market(ev, rt)
+                seen = [time.time()]
+
+                async def keepalive():
+                    while True:
+                        await asyncio.sleep(PING_S)
+                        if time.time() - seen[0] > DEAD_S:
+                            dead[0] = True
+                            await ws.close()
+                            return
+                        try:
+                            await ws.send("PING")
+                        except Exception:  # noqa: BLE001 - the reader sees the close
+                            return
+
+                ka = asyncio.create_task(keepalive())
+                try:
+                    async for msg in ws:
+                        rt = _now_ms()
+                        seen[0] = rt / 1000.0
+                        if msg == "PONG":
+                            continue
+                        try:
+                            payload = json.loads(msg)
+                        except ValueError:
+                            continue
+                        for ev in payload if isinstance(payload, list) else [payload]:
+                            if isinstance(ev, dict):
+                                rec.on_market(ev, rt)
+                finally:
+                    ka.cancel()
+            if not stop.is_set():
+                raise ConnectionError(f"market channel silent for {DEAD_S}s" if dead[0]
+                                      else "market channel closed")
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001 - a dropped connection is retried

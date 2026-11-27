@@ -162,13 +162,13 @@ def test_no_book_rows_when_the_disk_is_full(tmp_path, monkeypatch):
 def test_a_new_day_follows_the_same_tokens(tmp_path, monkeypatch):
     day1 = datetime(2026, 11, 27, 23, 59, 59, tzinfo=timezone.utc)
     day2 = datetime(2026, 11, 28, 0, 0, 1, tzinfo=timezone.utc)
-    monkeypatch.setattr(tr, "utc_now", lambda: day1)
+    monkeypatch.setattr(tr, "_clock", lambda: day1.timestamp())
     rec = grr.Recorder(str(tmp_path))
     rec.games = {"g:7": [{"tok0": "1", "tok1": "2", "cid": "0x1", "game": "g:7"}]}
     rec.slots = [{"games": {"g:7"}, "stop": None, "task": None}]
     rec.reregister()
     assert rec.tape.index == {"1": 0, "2": 1}
-    monkeypatch.setattr(tr, "utc_now", lambda: day2)
+    monkeypatch.setattr(tr, "_clock", lambda: day2.timestamp())
     rec.on_market({"event_type": "last_trade_price", "asset_id": "1", "price": "0.5", "size": "1",
                    "side": "BUY", "timestamp": "1"}, 2)
     assert rec.tape.index == {}                       # the new day starts empty: that row was lost
