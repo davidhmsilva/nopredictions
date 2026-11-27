@@ -24,11 +24,13 @@ WHAT
 - The sports websocket (wss://sports-api.polymarket.com/ws). Every message, every
   sport, as received. No key, no subscription; the server pings and the client
   library answers.
-- The CLOB market channel. It covers the main markets of every soccer game from
-  PRE_MIN before kick-off until POST_END_MIN after the sports feed says the game
-  ended, or MAX_GAME_H after kick-off at most. The markets kept are moneyline,
-  totals, both teams to score, first team to score, first-half totals and the
-  half-time result.
+- The CLOB market channel. It covers the markets a goal moves or decides:
+  moneyline, Over/Under 0.5 to 2.5, both teams to score, first team to score.
+  These come for up to MAX_GAMES soccer games at once, from PRE_MIN before
+  kick-off until POST_END_MIN after the sports feed says the game ended, or
+  MAX_GAME_H after kick-off at most. Leagues the feed never covers are skipped
+  (LEAGUES_NONE, learnt from three weeks of tape and kept learning). Covered
+  leagues and Gamma's busiest games come first.
 
 Games join and leave a market connection while it stays open (subscribe and
 unsubscribe operations), so a kick-off or a dropped game never cuts the feed of
@@ -84,8 +86,12 @@ SPORTS_WS = "wss://sports-api.polymarket.com/ws"
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.join(HERE, "data", "race_tape")
 
-FAMILIES = {"moneyline", "totals", "both_teams_to_score", "soccer_first_to_score",
-            "first_half_totals", "soccer_halftime_result"}
+FAMILIES = {"moneyline", "totals", "both_teams_to_score", "soccer_first_to_score"}
+MAX_TOTAL_LINE = 2.5    # Over 0.5 / 1.5 / 2.5: the lines most goals decide
+MAX_GAMES = 30          # games followed at once. Every book change costs ~0.45 ms of the
+                        # server's CPU and a busy in-play game sends 50-200 a second, so the
+                        # 74 covered games of a Saturday's 15:00 UTC hour would need well over
+                        # one core. The cap keeps the recorder under half of one.
 PRE_MIN = 10            # subscribe a game this long before kick-off
 MAX_GAME_H = 3.5        # never keep one longer than this after kick-off
 POST_END_MIN = 15       # keep it this long after the feed says it ended: the whistle window
@@ -106,6 +112,22 @@ LOOKUP_MAX = 40          # Gamma look-ups a refresh, for live games the listing 
 LOOKUP_NO_S = 12 * 3600  # a look-up that found no soccer game is not retried for this long
 LOOKUP_ERR_S = 10 * 60   # nor one that failed, for this long
 SOCCER_PERIODS = {"1H", "HT", "2H", "ET", "PEN", "FT"}
+
+# Which leagues (the first part of a Gamma event slug, "epl-ars-che-2026-11-28") the
+# sports feed covers. On the soccer_live tape, 2026-11-07 to 11-27, 2,188 games:
+# every league was covered for all of its games or for none of them.
+LEAGUES_COVERED = {
+    "arg", "aus", "bl2", "bol1", "bra", "bra2", "brco", "bun", "cde", "cdr", "chi", "chi1", "col",
+    "col1", "conl", "cze1", "den", "efa", "egy1", "el1", "el2", "elc", "enl", "epl", "ere", "es2",
+    "fif", "fl1", "fpd", "fr2", "gtm", "hr1", "isp", "itsb", "ja2", "jap", "kor", "lal", "mar1",
+    "mex", "mls", "nor", "nwsl", "per1", "por", "ptc", "rou1", "rus", "scop", "sea", "spl", "sud",
+    "svk1", "swe", "tur", "ucl", "uel", "ukr1", "unl", "uwcl"}
+LEAGUES_NONE = {
+    "acl2", "acle", "afcq", "argpn", "aseanc", "aut", "aze1", "aze2", "bel1", "bel2", "bl3", "blr1",
+    "bul", "canpl", "chi2", "chl2", "clf", "col2", "ecu1", "es3", "est1", "fin1", "gre1", "hun",
+    "idn1", "idn2", "isr", "ja3", "kor2", "ltu1", "lva1", "mex2", "ned2", "nirl1", "nln", "nls",
+    "nor2", "par1", "pol", "pt2", "qat1", "saf1", "serc", "slo", "srb", "sui", "swe2", "tha1",
+    "tpe1", "tur2", "uae1", "uru1", "usl1", "uslc", "uwec", "uzb1", "ven1", "wsl", "wsl2"}
 
 
 def _ts(x) -> float | None:
@@ -137,17 +159,28 @@ def parse_events(page: list, games: dict, teams: dict) -> None:
         side = {t.get("ordering"): t.get("name") for t in e.get("teams") or [] if isinstance(t, dict)}
         if side.get("home") or side.get("away"):
             teams[g] = (side.get("home"), side.get("away"))
+        league = str(e.get("slug") or "").split("-")[0] or None
+        try:
+            vol = float(e.get("volume") or 0)
+        except (TypeError, ValueError):
+            vol = 0.0
         for m in e.get("markets") or []:
             fam = (m.get("sportsMarketType") or "").lower()
             toks, outs = _jl(m.get("clobTokenIds")), _jl(m.get("outcomes"))
             if fam not in FAMILIES or m.get("closed") or len(toks) != 2 or len(outs) != 2:
                 continue
+            if fam == "totals":
+                try:
+                    if m.get("line") is None or float(m["line"]) > MAX_TOTAL_LINE:
+                        continue
+                except (TypeError, ValueError):
+                    continue
             games.setdefault(g, []).append({
                 "tok0": str(toks[0]), "tok1": str(toks[1]), "cid": m.get("conditionId"), "game": g,
                 "fam": fam, "q": m.get("question"), "outs": [str(o) for o in outs],
                 "item": m.get("groupItemTitle"), "line": m.get("line"),
                 "ko": str(m.get("gameStartTime") or e.get("startTime")), "title": e.get("title"),
-                "delay": m.get("secondsDelay")})
+                "delay": m.get("secondsDelay"), "league": league, "vol": vol})
 
 
 def list_games(session: requests.Session, now: datetime) -> dict | None:
@@ -211,7 +244,8 @@ def lookup_games(session: requests.Session, gids: list[str]) -> tuple[dict, dict
 
 def plan(games: dict, have: set, ended_at: dict, now_s: float,
          seen: dict | None = None, ko: dict | None = None,
-         sports_since: float | None = None) -> tuple[list[str], list[str]]:
+         sports_since: float | None = None, cover: dict | None = None,
+         max_games: int | None = None) -> tuple[list[str], list[str]]:
     """Which games to start following, and which to stop.
 
     games         the listing, {game: [market rows]}
@@ -220,11 +254,20 @@ def plan(games: dict, have: set, ended_at: dict, now_s: float,
     seen          game -> its last sports message
     ko            game -> kick-off, epoch seconds
     sports_since  when the sports feed first connected
+    cover         league -> True (the feed covers it) / False (it never does)
+    max_games     how many games may be followed at once
 
-    A listed game is wanted unless it ended more than POST_END_MIN ago, or the
-    feed has watched it for COVER_GRACE_S since kick-off without a message about
-    it. Returns (new games, games to drop), each sorted."""
-    seen, ko = seen or {}, ko or {}
+    A listed game is wanted unless it ended more than POST_END_MIN ago, its league
+    is one the feed never covers (and the feed has said nothing about the game),
+    or the feed has watched it for COVER_GRACE_S since kick-off without a message
+    about it. A followed game is never dropped to make room. New games fill what
+    room is left: covered leagues first, then unknown ones, busiest first by
+    Gamma volume. Returns (new games, games to drop)."""
+    seen, ko, cover = seen or {}, ko or {}, cover or {}
+    cap = MAX_GAMES if max_games is None else max_games
+
+    def league(g):
+        return (games[g][0].get("league") if games.get(g) else None)
 
     def uncovered(g):
         k = ko.get(g)
@@ -232,8 +275,17 @@ def plan(games: dict, have: set, ended_at: dict, now_s: float,
                 and now_s - max(k, sports_since) > COVER_GRACE_S)
 
     wanted = {g for g in games
-              if not (g in ended_at and now_s - ended_at[g] > POST_END_MIN * 60) and not uncovered(g)}
-    return sorted(wanted - have), sorted(have - wanted)
+              if not (g in ended_at and now_s - ended_at[g] > POST_END_MIN * 60) and not uncovered(g)
+              and not (cover.get(league(g)) is False and g not in seen)}
+    gone = sorted(have - wanted)
+    room = max(0, cap - len(have & wanted))
+
+    def rank(g):
+        vol = max((m.get("vol") or 0) for m in games[g])
+        return (0 if (cover.get(league(g)) is True or g in seen) else 1, -vol, g)
+
+    new = sorted(wanted - have, key=rank)[:room]
+    return new, gone
 
 
 def pick_conn(sizes: list[int], need: int, chunk: int | None = None) -> int | None:
@@ -269,6 +321,9 @@ class Recorder:
         self.no_lookup: dict[str, float] = {}
         self.mirror: set[str] = set()        # every market's second token
         self.listed: dict[str, tuple] = {}   # game -> (when last listed, its market rows)
+        self.cover: dict[str, bool] = {**{lg: False for lg in LEAGUES_NONE},
+                                       **{lg: True for lg in LEAGUES_COVERED}}
+        self.silent: dict[str, int] = {}     # league -> its games dropped for the feed's silence
 
     def on_sports(self, d: dict, rt: int) -> None:
         """A sports message read in this process: its row, then what it says."""
@@ -289,6 +344,10 @@ class Recorder:
             self.live[g] = t
         if str(period or "").upper() in SOCCER_PERIODS:
             self.soccerish.add(g)
+        lg = (self.games.get(g) or [{}])[0].get("league")
+        if lg and self.cover.get(lg) is not True:     # learn: the feed covers this league
+            self.cover[lg] = True
+            log.info("league %s: the sports feed covers it", lg)
 
     def on_market(self, ev: dict, rt: int) -> None:
         """A book row or price change on the second token is the first one's mirror
@@ -363,7 +422,15 @@ class Recorder:
         games = self.merged(listing, now_s)
         self.games = games
         ko = {g: _ts(ms[0].get("ko")) for g, ms in games.items() if ms}
-        new, gone = plan(games, self.followed(), self.ended_at, now_s, self.seen, ko, self.sports_since)
+        new, gone = plan(games, self.followed(), self.ended_at, now_s, self.seen, ko, self.sports_since,
+                         self.cover)
+        for g in gone:                                # learn: a game the feed never spoke of
+            if g not in self.seen and g not in self.ended_at:
+                lg = (games.get(g) or [{}])[0].get("league")
+                if lg and self.cover.get(lg) is not True:
+                    self.silent[lg] = self.silent.get(lg, 0) + 1
+                    if self.silent[lg] >= 2:
+                        self.cover[lg] = False
         for g in gone:
             for c in self.conns:
                 if g in c.games:
@@ -579,7 +646,7 @@ async def market(conn: Conn) -> None:
             async with websockets.connect(WS_URL, open_timeout=20, ping_interval=None,
                                           max_size=2 ** 24, close_timeout=5) as ws:
                 await ws.send(json.dumps({"assets_ids": toks, "type": "market",
-                                          "custom_feature_enabled": True}))
+                                          "custom_feature_enabled": False}))
                 conn.ws = ws
                 now_t, sent = set(conn.tokens()), set(toks)          # games that came or went meanwhile
                 await conn.op(sorted(now_t - sent), "subscribe")

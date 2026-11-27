@@ -259,7 +259,7 @@ def test_a_game_the_feed_never_mentions_is_dropped_after_the_grace(monkeypatch):
     assert new == ["g:2"] and gone == ["g:1"]
     # the feed came up late: it has not watched long enough to say
     new, gone = grr.plan(games, set(), {}, now, seen, ko, sports_since=now - 60)
-    assert new == ["g:1", "g:2", "g:3"] and gone == []
+    assert new == ["g:2", "g:1", "g:3"] and gone == []          # the one the feed spoke of first
     # never connected: nothing is dropped for coverage
     new, _ = grr.plan(games, set(), {}, now, seen, ko, sports_since=None)
     assert len(new) == 3
@@ -290,3 +290,53 @@ def test_live_games_the_listing_missed_are_looked_up(tmp_path):
     merged = rec.merged(listing, 1_200)
     assert set(merged) == {"g:5", "g:7"}
     assert "g:5" not in rec.merged(listing, 1_000 + grr.EXTRA_KEEP_S + 1)   # the feed went quiet
+
+
+
+def test_only_the_totals_lines_a_goal_soon_decides_are_kept():
+    more = {"gameId": 8, "title": "A vs. B - More Markets", "slug": "epl-a-b-2026-11-28-more-markets",
+            "volume": 1234.5, "markets": [market("totals", "21", "22", line=2.5, outs=["Over", "Under"]),
+                                         market("totals", "23", "24", line=3.5, outs=["Over", "Under"]),
+                                         market("soccer_first_to_score", "25", "26"),
+                                         market("first_half_totals", "27", "28", line=0.5)]}
+    games, teams = {}, {}
+    grr.parse_events([more], games, teams)
+    assert [(m["fam"], m["tok0"]) for m in games["g:8"]] == [("totals", "21"), ("soccer_first_to_score", "25")]
+    assert games["g:8"][0]["league"] == "epl" and games["g:8"][0]["vol"] == 1234.5
+
+
+def lg_game(league, vol=0.0):
+    return [{"tok0": f"{league}{vol}a", "tok1": f"{league}{vol}b", "league": league, "vol": vol}]
+
+
+def test_leagues_the_feed_never_covers_are_skipped_and_the_cap_ranks_the_rest():
+    games = {"g:1": lg_game("epl", 10.0), "g:2": lg_game("bel1", 99.0), "g:3": lg_game("xyz", 50.0),
+             "g:4": lg_game("lal", 5.0), "g:5": lg_game("bel1", 1.0)}
+    cover = {"epl": True, "lal": True, "bel1": False}
+    new, gone = grr.plan(games, set(), {}, 0.0, seen={"g:5": 1.0}, cover=cover, max_games=10)
+    assert new == ["g:1", "g:4", "g:5", "g:3"]      # covered (and heard) by volume, then unknown; bel1 g:2 skipped
+    new, _ = grr.plan(games, {"g:1"}, {}, 0.0, cover=cover, max_games=2)
+    assert new == ["g:4"]                            # one place left; the followed game keeps its place
+    _, gone = grr.plan(games, {"g:2"}, {}, 0.0, cover=cover, max_games=2)
+    assert gone == ["g:2"]
+
+
+def test_the_recorder_learns_which_leagues_the_feed_covers(tmp_path):
+    async def go():
+        rec = grr.Recorder(str(tmp_path))
+        rec.cover = {}
+        rec.sports_since = 0.0
+        ko = "2026-11-27 10:00:00+00"
+        games = {f"g:{k}": [{"tok0": f"{k}a", "tok1": f"{k}b", "cid": "0x", "game": f"g:{k}", "ko": ko,
+                             "league": "xyz" if k < 3 else "abc"}] for k in range(1, 5)}
+        rec.games = games
+        rec.on_sports({"gameId": 3, "score": "0-0", "live": True, "period": "1H"}, 1_000)
+        assert rec.cover == {"abc": True}
+        c = grr.Conn(rec)
+        c.games = {g: [m["tok0"], m["tok1"]] for g, ms in games.items() for m in ms}
+        rec.conns = [c]
+        await rec.refresh(games)                       # well past kick-off: g:1, g:2, g:4 never heard of
+        assert rec.cover["xyz"] is False and rec.cover["abc"] is True
+        assert set(c.games) == {"g:3"}
+        rec.tape.close()
+    asyncio.run(go())
