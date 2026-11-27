@@ -107,3 +107,19 @@ def test_report_prints(tmp_path):
     goals, extra = rep.measure_day(write_day(str(tmp_path)))
     text = rep.report(goals, extra)
     assert "VERDICT  NOT ENOUGH DATA YET" in text and "decided: Over line just crossed" in text
+
+
+def test_a_late_feed_stays_in_the_sample_with_a_negative_lead(tmp_path):
+    late = [
+        {"k": "book", "rt": 1_000_000, "i": 0, "ts": 999_960, "b": [[0.40, 100]], "a": [[0.42, 200]]},
+        sp(1000.5, "0-0", 20),
+        sp(1060, "0-0", 21),
+        pc(1070.0, 0, 0.60, 50.0, "BUY", 0.60, 0.62),   # the book reprices 30 s before the feed says so
+        sp(1100, "1-0", 22),
+        sp(1160, "1-0", 23),
+        sp(1230, "1-0", 24),
+    ]
+    goals, _ = rep.measure_day(write_day(str(tmp_path), rows=late))
+    g = goals[0]
+    assert g["primary"] and g["lead_s"] == -30.0        # counted, and counted against the feed
+    assert rep.verdict([dict(g, game=f"g:{k}") for k in range(120)]).startswith("FAIL")

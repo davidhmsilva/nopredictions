@@ -19,8 +19,13 @@ BOOK     The scorer's moneyline Yes token: the moneyline market whose item is th
          moneyline market of the game skips the goal. Best bid and ask are the
          exchange's own, from every book row and every price change.
 
-PRIMARY  The book was two-sided at t0 - 15 s with a spread of at most 5pp, and
-         the mid moved at least MIN_MOVE between t0 - 15 s and t0 + 120 s.
+PRIMARY  The book was two-sided at t0 - 60 s with a spread of at most 5pp, and
+         the mid moved at least MIN_MOVE between t0 - 60 s and t0 + 120 s.
+         (Amended 2026-11-27, before any tape was read. A reference only 15 s
+         before t0 would hide the goals for which the feed is late: their book
+         would already have moved, the move would look small, and they would
+         leave the sample. Goals whose book moved between t0 - 180 s and
+         t0 - 60 s are counted apart, as "moved before t0 - 60 s".)
 
 MEASURE  lead_s = t_half - t0. t_half is the first moment in
          [t0 - 60 s, t0 + 60 s] at which the mid has covered half its move, on
@@ -83,7 +88,8 @@ EDGE = 0.03
 DECIDED_MAX = 0.97
 FEE_RATE = 0.05
 WIN_PRE, WIN_POST = 60.0, 130.0
-CHECKS = {"pre": -15.0, "t0": 0.0, "arrive": ARRIVE_S, "p5": 5.0, "p30": 30.0, "post": 120.0}
+CHECKS = {"early": -180.0, "pre": -60.0, "t0": 0.0, "arrive": ARRIVE_S, "p5": 5.0, "p30": 30.0,
+          "post": 120.0}
 MIN_GOALS, MIN_GAMES = 100, 50
 SCORE = re.compile(r"^\s*(\d+)\s*-\s*(\d+)\s*$")
 
@@ -339,6 +345,9 @@ def summarise(g: dict) -> dict:
                 out["lead_s"], out["lead_rt"] = round(t, 3), round(t_rt, 3)
                 break
     out["mids"] = {lab: (s.get(lab) or {}).get("mid") for lab in CHECKS}
+    me = out["mids"].get("early")
+    out["moved_early"] = bool(out["ml"] and not g["reverted"] and me is not None and mp is not None
+                              and mp - me >= MIN_MOVE / 2)
     arr = s.get("arrive") or {}
     if mq is not None:
         lv = [(p, z) for p, z in arr.get("asks", []) if p <= mq - EDGE]
@@ -410,6 +419,9 @@ def report(rows: list[dict], extra: dict) -> str:
     w(f"primary goals {len(prim)} in {len({r['game'] for r in prim})} games; "
       f"with a half-move time {sum(r['lead_s'] is not None for r in prim)}")
     w("VERDICT  " + verdict(prim))
+    early = sum(r.get("moved_early", False) for r in rows)
+    w(f"goals whose scorer's mid had already risen >= {MIN_MOVE / 2:.1%} between t0-180s and t0-60s "
+      f"(a feed later than a minute, or another event): {early}")
     leads = [r["lead_s"] for r in prim if r["lead_s"] is not None]
     if leads:
         w(f"lead_s  p10 {q(leads, .1):+.2f}  p25 {q(leads, .25):+.2f}  median {q(leads, .5):+.2f}  "
