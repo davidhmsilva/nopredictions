@@ -5,6 +5,7 @@ import gzip
 import json
 import os
 import sys
+import time
 from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -80,28 +81,23 @@ def toks(n, tag):
     return [{"tok0": f"{tag}{k}a", "tok1": f"{tag}{k}b"} for k in range(n)]
 
 
-def test_plan_never_splits_a_game_and_skips_what_is_followed(monkeypatch):
-    monkeypatch.setattr(grr, "CHUNK", 12)
-    games = {"g:1": toks(3, "a"), "g:2": toks(3, "b"), "g:3": toks(7, "c"), "g:4": toks(1, "d")}
-    batches, stale = grr.plan(games, [{"g:4"}], {}, 0)
-    assert [gs for gs, _ in batches] == [["g:1", "g:2"], ["g:3"]]      # 6+6 fit in 12; g:3 alone is 14
-    assert len(batches[1][1]) == 14 and stale == []
+def test_new_games_go_to_the_fullest_connection_with_room():
+    assert grr.pick_conn([], 40, chunk=100) is None                 # none yet: open one
+    assert grr.pick_conn([50, 80, 10], 20, chunk=100) == 1          # 80 + 20 fits, and it is the fullest
+    assert grr.pick_conn([50, 90, 10], 20, chunk=100) == 0
+    assert grr.pick_conn([95, 99], 20, chunk=100) is None
 
 
-def test_plan_keeps_an_ended_game_for_the_whistle_window_then_closes_it():
-    games = {"g:1": toks(1, "a"), "g:2": toks(1, "b")}
-    slots = [{"g:1"}, {"g:2"}]
+def test_plan_keeps_an_ended_game_for_the_whistle_window_then_drops_it():
+    games = {"g:1": toks(1, "a"), "g:2": toks(1, "b"), "g:3": toks(1, "c")}
     now = 10_000.0
-    _, stale = grr.plan(games, slots, {"g:1": now - 14 * 60}, now)
-    assert stale == []
-    _, stale = grr.plan(games, slots, {"g:1": now - 16 * 60}, now)
-    assert stale == [0]
-    # a connection closes only when none of its games is wanted
-    _, stale = grr.plan(games, [{"g:1", "g:2"}], {"g:1": now - 16 * 60}, now)
-    assert stale == []
-    # a game that left the listing is unwanted
-    _, stale = grr.plan({"g:2": games["g:2"]}, slots, {}, now)
-    assert stale == [0]
+    new, gone = grr.plan(games, {"g:1", "g:2"}, {"g:1": now - 14 * 60}, now)
+    assert new == ["g:3"] and gone == []
+    new, gone = grr.plan(games, {"g:1", "g:2"}, {"g:1": now - 16 * 60}, now)
+    assert new == ["g:3"] and gone == ["g:1"]
+    # a game that is not in the listing any more is dropped
+    new, gone = grr.plan({"g:2": games["g:2"]}, {"g:1", "g:2"}, {}, now)
+    assert new == [] and gone == ["g:1"]
 
 
 def rows(root, day):
@@ -165,7 +161,9 @@ def test_a_new_day_follows_the_same_tokens(tmp_path, monkeypatch):
     monkeypatch.setattr(tr, "_clock", lambda: day1.timestamp())
     rec = grr.Recorder(str(tmp_path))
     rec.games = {"g:7": [{"tok0": "1", "tok1": "2", "cid": "0x1", "game": "g:7"}]}
-    rec.slots = [{"games": {"g:7"}, "stop": None, "task": None}]
+    c = grr.Conn(rec)
+    c.games["g:7"] = ["1", "2"]
+    rec.conns = [c]
     rec.reregister()
     assert rec.tape.index == {"1": 0, "2": 1}
     monkeypatch.setattr(tr, "_clock", lambda: day2.timestamp())
@@ -181,36 +179,59 @@ def test_a_new_day_follows_the_same_tokens(tmp_path, monkeypatch):
         assert [json.loads(x)["tok"] for x in f] == ["1", "2"]
 
 
-def test_refresh_opens_closes_and_never_reopens(tmp_path, monkeypatch):
-    opened = []
+class FakeWS:
+    def __init__(self):
+        self.sent = []
 
-    async def fake_market(rec, tokens, stop):
-        opened.append(tokens)
-        await stop.wait()
+    async def send(self, msg):
+        self.sent.append(json.loads(msg))
+
+
+def test_games_join_and_leave_an_open_connection(tmp_path, monkeypatch):
+    started = []
+
+    async def fake_market(conn):
+        started.append(sorted(conn.tokens()))
+        conn.ws = FakeWS()
+        await conn.stop.wait()
 
     monkeypatch.setattr(grr, "market", fake_market)
+    monkeypatch.setattr(grr, "CHUNK", 4)
     games = {"g:1": [{"tok0": "1", "tok1": "2", "cid": "0x1", "game": "g:1"}],
              "g:2": [{"tok0": "3", "tok1": "4", "cid": "0x3", "game": "g:2"}]}
+    g3 = {"g:3": [{"tok0": "5", "tok1": "6", "cid": "0x5", "game": "g:3"}]}
 
     async def go():
         rec = grr.Recorder(str(tmp_path))
-        rec.refresh(games)
+        await rec.refresh(games)                  # two games, 4 tokens: one connection
         await asyncio.sleep(0)
-        assert len(rec.slots) == 1 and opened == [["1", "2", "3", "4"]]
-        later = dict(games, **{"g:3": [{"tok0": "5", "tok1": "6", "cid": "0x5", "game": "g:3"}]})
-        rec.refresh(later)                                  # a kick-off: a second connection, the first untouched
+        assert len(rec.conns) == 1 and started == [["1", "2", "3", "4"]]
+        await rec.refresh(dict(games, **g3))      # a kick-off: the first is full, so a second opens
         await asyncio.sleep(0)
-        assert len(rec.slots) == 2 and opened[1] == ["5", "6"]
-        rec.refresh({"g:3": later["g:3"]})                  # g:1 and g:2 left the listing
-        await asyncio.sleep(0)
-        assert [s["games"] for s in rec.slots] == [{"g:3"}]
-        assert set(rec.tape.index) == {"1", "2", "3", "4", "5", "6"}
-        for s in rec.slots:
-            s["stop"].set()
-        await asyncio.gather(*(s["task"] for s in rec.slots))
+        assert len(rec.conns) == 2 and started[1] == ["5", "6"]
+        rec.listed["g:2"] = (time.time() - grr.LISTING_GRACE_S - 1, games["g:2"])
+        await rec.refresh({"g:1": games["g:1"], **g3})   # g:2 left the listing more than the grace ago
+        assert rec.conns[0].games.keys() == {"g:1"}
+        assert rec.conns[0].ws.sent == [{"assets_ids": ["3", "4"], "operation": "unsubscribe"}]
+        g4 = {"g:4": [{"tok0": "7", "tok1": "8", "cid": "0x7", "game": "g:4"}]}
+        await rec.refresh({"g:1": games["g:1"], **g3, **g4})   # room again on the first: no new socket
+        assert len(rec.conns) == 2 and rec.conns[0].games.keys() == {"g:1", "g:4"}
+        assert rec.conns[0].ws.sent[-1] == {"assets_ids": ["7", "8"], "operation": "subscribe"}
+        assert set(rec.tape.index) >= {"1", "2", "3", "4", "5", "6", "7", "8"}
+        for c in rec.conns:
+            c.close()
+        await asyncio.gather(*(c.task for c in rec.conns), return_exceptions=True)
         rec.tape.close()
 
     asyncio.run(go())
+
+
+def test_one_listing_that_misses_a_game_does_not_drop_it(tmp_path):
+    rec = grr.Recorder(str(tmp_path))
+    games = {"g:1": toks(1, "a"), "g:2": toks(1, "b")}
+    assert set(rec.merged(games, 1_000.0)) == {"g:1", "g:2"}
+    assert set(rec.merged({"g:1": games["g:1"]}, 1_060.0)) == {"g:1", "g:2"}
+    assert set(rec.merged({"g:1": games["g:1"]}, 1_000.0 + grr.LISTING_GRACE_S + 1)) == {"g:1"}
 
 
 def test_only_the_first_token_of_a_mirrored_change_is_kept(tmp_path):
@@ -234,14 +255,14 @@ def test_a_game_the_feed_never_mentions_is_dropped_after_the_grace(monkeypatch):
     ko = {"g:1": 1_000.0, "g:2": 1_000.0, "g:3": 1_000.0}
     seen = {"g:2": 1_500.0}
     now = 1_000.0 + grr.COVER_GRACE_S + 1
-    batches, _ = grr.plan(games, [], {}, now, seen, ko, sports_since=0.0)
-    assert [gs for gs, _ in batches] == [["g:2"]]
+    new, gone = grr.plan(games, {"g:1"}, {}, now, seen, ko, sports_since=0.0)
+    assert new == ["g:2"] and gone == ["g:1"]
     # the feed came up late: it has not watched long enough to say
-    batches, _ = grr.plan(games, [], {}, now, seen, ko, sports_since=now - 60)
-    assert [gs for gs, _ in batches] == [["g:1", "g:2", "g:3"]]
+    new, gone = grr.plan(games, set(), {}, now, seen, ko, sports_since=now - 60)
+    assert new == ["g:1", "g:2", "g:3"] and gone == []
     # never connected: nothing is dropped for coverage
-    batches, _ = grr.plan(games, [], {}, now, seen, ko, sports_since=None)
-    assert len(batches[0][0]) == 3
+    new, _ = grr.plan(games, set(), {}, now, seen, ko, sports_since=None)
+    assert len(new) == 3
 
 
 def test_live_games_the_listing_missed_are_looked_up(tmp_path):

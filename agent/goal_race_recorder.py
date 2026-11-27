@@ -30,8 +30,9 @@ WHAT
   totals, both teams to score, first team to score, first-half totals and the
   half-time result.
 
-New games join on a connection of their own, so a kick-off never cuts the feed
-of the games already in play. A game the sports feed has not mentioned 15
+Games join and leave a market connection while it stays open (subscribe and
+unsubscribe operations), so a kick-off or a dropped game never cuts the feed of
+the games already in play. A game the sports feed has not mentioned 15
 minutes after kick-off is not covered by it and cannot be timed, so it is
 dropped; its first message brings it back. A game the feed calls live that the
 listing missed is looked up on Gamma by its gameId. One example is a game
@@ -90,6 +91,7 @@ MAX_GAME_H = 3.5        # never keep one longer than this after kick-off
 POST_END_MIN = 15       # keep it this long after the feed says it ended: the whistle window
 REFRESH_S = 60
 CHUNK = 300             # tokens a connection at most; a game is never split
+LISTING_GRACE_S = 300   # a game one listing missed is kept this long
 PING_S = 10
 DEAD_S = 45             # nothing at all, PONG included, for this long: the connection is dead
 SPORTS_IDLE_S = 120     # no sports message for this long: reconnect
@@ -207,24 +209,21 @@ def lookup_games(session: requests.Session, gids: list[str]) -> tuple[dict, dict
     return found, rest
 
 
-def plan(games: dict, slots: list[set], ended_at: dict, now_s: float,
+def plan(games: dict, have: set, ended_at: dict, now_s: float,
          seen: dict | None = None, ko: dict | None = None,
-         sports_since: float | None = None) -> tuple[list, list[int]]:
-    """Which games to open connections for, and which connections to close.
+         sports_since: float | None = None) -> tuple[list[str], list[str]]:
+    """Which games to start following, and which to stop.
 
     games         the listing, {game: [market rows]}
-    slots         the games each open connection carries
+    have          the games followed now
     ended_at      game -> when the sports feed first said it ended
     seen          game -> its last sports message
     ko            game -> kick-off, epoch seconds
     sports_since  when the sports feed first connected
 
-    A game is wanted unless it ended more than POST_END_MIN ago, or the feed has
-    watched it for COVER_GRACE_S since kick-off without one message about it.
-
-    Returns ([(games, tokens)] for new connections, never splitting a game and at
-    most CHUNK tokens each unless one game alone is bigger, [index of each slot
-    whose games are all unwanted])."""
+    A listed game is wanted unless it ended more than POST_END_MIN ago, or the
+    feed has watched it for COVER_GRACE_S since kick-off without a message about
+    it. Returns (new games, games to drop), each sorted."""
     seen, ko = seen or {}, ko or {}
 
     def uncovered(g):
@@ -234,19 +233,18 @@ def plan(games: dict, slots: list[set], ended_at: dict, now_s: float,
 
     wanted = {g for g in games
               if not (g in ended_at and now_s - ended_at[g] > POST_END_MIN * 60) and not uncovered(g)}
-    have = set().union(*slots) if slots else set()
-    batches, cur_g, cur_t = [], [], []
-    for g in sorted(wanted - have):
-        toks = [t for m in games[g] for t in (m["tok0"], m["tok1"])]
-        if cur_t and len(cur_t) + len(toks) > CHUNK:
-            batches.append((cur_g, cur_t))
-            cur_g, cur_t = [], []
-        cur_g.append(g)
-        cur_t += toks
-    if cur_t:
-        batches.append((cur_g, cur_t))
-    stale = [k for k, s in enumerate(slots) if not (s & wanted)]
-    return batches, stale
+    return sorted(wanted - have), sorted(have - wanted)
+
+
+def pick_conn(sizes: list[int], need: int, chunk: int | None = None) -> int | None:
+    """The fullest connection that still has room for `need` more tokens, or None
+    when a new one is needed. Fullest first keeps the number of connections low."""
+    chunk = CHUNK if chunk is None else chunk
+    best = None
+    for k, n in enumerate(sizes):
+        if n + need <= chunk and (best is None or n > sizes[best]):
+            best = k
+    return best
 
 
 # ── the recorder ─────────────────────────────────────────────────────────────
@@ -258,7 +256,7 @@ class Recorder:
     def __init__(self, root: str = ROOT):
         self.tape = Tape(root, LEVELS)
         self.root = root
-        self.slots: list[dict] = []          # {"games": set, "stop": Event, "task": Task}
+        self.conns: list[Conn] = []          # the market connections, each with its games
         self.ended_at: dict[str, float] = {}
         self.games: dict = {}                # the last good listing
         self.books_on = True
@@ -270,6 +268,7 @@ class Recorder:
         self.extra: dict[str, list] = {}     # games found by looking up a live sports message
         self.no_lookup: dict[str, float] = {}
         self.mirror: set[str] = set()        # every market's second token
+        self.listed: dict[str, tuple] = {}   # game -> (when last listed, its market rows)
 
     def on_sports(self, d: dict, rt: int) -> None:
         """A sports message read in this process: its row, then what it says."""
@@ -313,8 +312,10 @@ class Recorder:
     def reregister(self) -> None:
         """Every followed token into today's index. After midnight UTC the tape
         starts a new day with an empty index and would drop every row until this."""
-        live = set().union(*(s["games"] for s in self.slots)) if self.slots else set()
-        self.register([m for g in live for m in self.games.get(g, [])])
+        self.register([m for g in self.followed() for m in self.games.get(g, [])])
+
+    def followed(self) -> set:
+        return {g for c in self.conns for g in c.games}
 
     def to_look_up(self, games: dict, now_s: float) -> list[str]:
         """Games the sports feed calls live in the last 10 minutes that neither the
@@ -333,9 +334,13 @@ class Recorder:
             log.info("found through the sports feed: %s", sorted(found))
             self.tape.write("note", {"found": sorted(found)})
 
-    def merged(self, games: dict, now_s: float) -> dict:
-        """The listing plus the games found through the feed, while it still talks about them."""
-        out = dict(games)
+    def merged(self, listing: dict, now_s: float) -> dict:
+        """The listing, every game it held in the last LISTING_GRACE_S (one listing
+        that misses a game must not cut its feed), and the games found through the
+        sports feed while it still talks about them."""
+        for g, ms in listing.items():
+            self.listed[g] = (now_s, ms)
+        out = {g: ms for g, (t, ms) in self.listed.items() if now_s - t <= LISTING_GRACE_S}
         for g, ms in self.extra.items():
             if g not in out and now_s - self.seen.get(g, 0) < EXTRA_KEEP_S:
                 out[g] = ms
@@ -353,28 +358,38 @@ class Recorder:
             self.tape.write("note", {"disk_gb": round(free, 1), "books": on})
         self.books_on = on
 
-    def refresh(self, listing: dict) -> None:
+    async def refresh(self, listing: dict) -> None:
         now_s = time.time()
         games = self.merged(listing, now_s)
         self.games = games
         ko = {g: _ts(ms[0].get("ko")) for g, ms in games.items() if ms}
-        batches, stale = plan(games, [s["games"] for s in self.slots], self.ended_at, now_s,
-                              self.seen, ko, self.sports_since)
-        for k in sorted(stale, reverse=True):
-            s = self.slots.pop(k)
-            s["stop"].set()
-            s["task"].cancel()
-        for gs, toks in batches:
-            self.register([m for g in gs for m in games[g]])
-            stop = asyncio.Event()
-            task = asyncio.create_task(market(self, toks, stop))
-            self.slots.append({"games": set(gs), "stop": stop, "task": task})
+        new, gone = plan(games, self.followed(), self.ended_at, now_s, self.seen, ko, self.sports_since)
+        for g in gone:
+            for c in self.conns:
+                if g in c.games:
+                    await c.remove(g)
+        for c in [c for c in self.conns if not c.games]:
+            c.close()
+            self.conns.remove(c)
+        opened = 0
+        for g in new:
+            toks = [t for m in games[g] for t in (m["tok0"], m["tok1"])]
+            self.register(games[g])
+            k = pick_conn([c.size() for c in self.conns], len(toks))
+            if k is None:
+                c = Conn(self)
+                c.games[g] = toks
+                self.conns.append(c)
+                c.start()
+                opened += 1
+            else:
+                await self.conns[k].add(g, toks)
         self.reregister()
-        if batches or stale:
-            n_games = sum(len(s["games"]) for s in self.slots)
-            log.info("connections %d (+%d -%d), games %d", len(self.slots), len(batches), len(stale), n_games)
-            self.tape.write("note", {"conns": len(self.slots), "new": [g for gs, _ in batches for g in gs],
-                                     "closed": len(stale), "games": n_games})
+        if new or gone:
+            n_games = len(self.followed())
+            log.info("games %d (+%d -%d), connections %d (+%d)", n_games, len(new), len(gone),
+                     len(self.conns), opened)
+            self.tape.write("note", {"games": n_games, "new": new, "gone": gone, "conns": len(self.conns)})
         # forget what can no longer matter
         for d in (self.ended_at, self.seen, self.live):
             for g in [g for g, t in d.items() if now_s - t > 6 * 3600]:
@@ -383,6 +398,8 @@ class Recorder:
             del self.extra[g]
         for g in [g for g, t in self.no_lookup.items() if t < now_s]:
             del self.no_lookup[g]
+        for g in [g for g, (t, _) in self.listed.items() if now_s - t > 6 * 3600]:
+            del self.listed[g]
 
 
 # ── the websockets ───────────────────────────────────────────────────────────
@@ -504,17 +521,69 @@ async def drain_sports(rec: Recorder, root: str, stop: asyncio.Event, proc: list
             proc[:] = list(start_sports(root))
 
 
-async def market(rec: Recorder, tokens: list[str], stop: asyncio.Event) -> None:
-    """One market connection for a fixed set of tokens, reconnecting until told to
-    stop. The reader does nothing but read; a side task pings every PING_S and
-    closes the connection when nothing, PONG included, has come for DEAD_S."""
-    sub = json.dumps({"assets_ids": tokens, "type": "market", "custom_feature_enabled": True})
-    while not stop.is_set():
+class Conn:
+    """One market connection whose games come and go while it stays open: the
+    channel takes {"assets_ids": [...], "operation": "subscribe" | "unsubscribe"}
+    on an open socket (tested live 2026-11-27: the new tokens' books arrive, the
+    old tokens go quiet). A reconnect subscribes whatever it holds at that moment."""
+
+    def __init__(self, rec: Recorder):
+        self.rec = rec
+        self.games: dict[str, list[str]] = {}
+        self.ws = None
+        self.stop = asyncio.Event()
+        self.task: asyncio.Task | None = None
+
+    def tokens(self) -> list[str]:
+        return [t for ts in self.games.values() for t in ts]
+
+    def size(self) -> int:
+        return sum(len(ts) for ts in self.games.values())
+
+    def start(self) -> None:
+        self.task = asyncio.create_task(market(self))
+
+    def close(self) -> None:
+        self.stop.set()
+        if self.task:
+            self.task.cancel()
+
+    async def op(self, toks: list[str], what: str) -> None:
+        ws = self.ws
+        if ws is None or not toks:
+            return                                   # the next connect subscribes the whole set
+        try:
+            await ws.send(json.dumps({"assets_ids": toks, "operation": what}))
+        except Exception:  # noqa: BLE001 - the reader sees the close and resubscribes
+            pass
+
+    async def add(self, g: str, toks: list[str]) -> None:
+        self.games[g] = toks
+        await self.op(toks, "subscribe")
+
+    async def remove(self, g: str) -> None:
+        await self.op(self.games.pop(g, []), "unsubscribe")
+
+
+async def market(conn: Conn) -> None:
+    """A connection's reader, reconnecting until the connection is closed. The
+    reader does nothing but read; a side task pings every PING_S and closes the
+    socket when nothing, PONG included, has come for DEAD_S."""
+    rec = conn.rec
+    while not conn.stop.is_set():
+        toks = conn.tokens()
+        if not toks:
+            return
         dead = [False]
         try:
             async with websockets.connect(WS_URL, open_timeout=20, ping_interval=None,
                                           max_size=2 ** 24, close_timeout=5) as ws:
-                await ws.send(sub)
+                await ws.send(json.dumps({"assets_ids": toks, "type": "market",
+                                          "custom_feature_enabled": True}))
+                conn.ws = ws
+                now_t, sent = set(conn.tokens()), set(toks)          # games that came or went meanwhile
+                await conn.op(sorted(now_t - sent), "subscribe")
+                await conn.op(sorted(sent - now_t), "unsubscribe")
                 seen = [time.time()]
 
                 async def keepalive():
@@ -545,15 +614,17 @@ async def market(rec: Recorder, tokens: list[str], stop: asyncio.Event) -> None:
                                 rec.on_market(ev, rt)
                 finally:
                     ka.cancel()
-            if not stop.is_set():
+                    conn.ws = None
+            if not conn.stop.is_set():
                 raise ConnectionError(f"market channel silent for {DEAD_S}s" if dead[0]
                                       else "market channel closed")
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001 - a dropped connection is retried
-            if not stop.is_set():
-                log.warning("market websocket (%d tokens): %r; reconnecting", len(tokens), e)
-                rec.tape.write("note", {"feed": "market", "err": repr(e)[:200], "n": len(tokens)})
+            conn.ws = None
+            if not conn.stop.is_set():
+                log.warning("market websocket (%d games): %r; reconnecting", len(conn.games), e)
+                rec.tape.write("note", {"feed": "market", "err": repr(e)[:200], "games": len(conn.games)})
                 await asyncio.sleep(3)
 
 
@@ -593,10 +664,10 @@ async def run(minutes: float | None, root: str = ROOT) -> None:
                 if missing:
                     found, rest = await loop.run_in_executor(None, lookup_games, session, missing)
                     rec.add_lookups(found, rest, time.time())
-                rec.refresh(games)
+                await rec.refresh(games)
             if time.time() - last_log > 600:
-                log.info("rows so far %s, sports messages %d, connections %d",
-                         rec.tape.counts, rec.sports_n, len(rec.slots))
+                log.info("rows so far %s, sports messages %d, games %d, connections %d",
+                         rec.tape.counts, rec.sports_n, len(rec.followed()), len(rec.conns))
                 last_log = time.time()
             now = utc_now()
             to_midnight = (datetime(now.year, now.month, now.day, tzinfo=timezone.utc)
@@ -607,9 +678,9 @@ async def run(minutes: float | None, root: str = ROOT) -> None:
             await asyncio.sleep(wait)
     finally:
         stop.set()
-        tasks = side + [s["task"] for s in rec.slots]
-        for s in rec.slots:
-            s["stop"].set()
+        tasks = side + [c.task for c in rec.conns if c.task]
+        for c in rec.conns:
+            c.stop.set()
         for t in tasks:
             t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
