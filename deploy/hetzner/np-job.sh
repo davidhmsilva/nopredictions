@@ -45,6 +45,11 @@ case "$job" in
     # Price Reader (#46, db/089): every sport, price only. flock singleton inside;
     # it connects per 60 s cycle through 6543 and holds no pooler slot between.
     exec python price_reader_agent.py >> price_reader.log 2>&1 ;;
+  goal-race)
+    # Research only, no orders, no database: PM's sports websocket and the in-play
+    # soccer books on one clock, to time the score message against the reprice
+    # (H-GOAL-RACE). Writes agent/data/race_tape/; stops book rows under 8 GB free.
+    exec python goal_race_recorder.py >> goal_race_recorder.log 2>&1 ;;
 
   # ── periodic jobs (Type=oneshot, driven by a .timer) ────────────────────────
   pressure-settle)
