@@ -239,12 +239,12 @@ class Book:
                     self.asks[r["p"]] = r["s"]
                 else:
                     self.asks.pop(r["p"], None)
-            if r.get("bb"):
-                self.bb = r["bb"]
-            if r.get("ba"):
-                self.ba = r["ba"]
-            if r.get("ba") and r["ba"] >= 1:
-                self.ba = 0.0
+            # the exchange's best bid and ask after the change. 0 is no bid; an ask of 0
+            # or of 1 and above is no ask. A best that vanished must not stay in the book.
+            if "bb" in r:
+                self.bb = r["bb"] if r["bb"] > 0 else 0.0
+            if "ba" in r:
+                self.ba = r["ba"] if 0 < r["ba"] < 1 else 0.0
 
     def mid(self) -> float | None:
         if self.bb > 0 and 0 < self.ba < 1 and self.ba > self.bb:

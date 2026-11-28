@@ -58,3 +58,29 @@ def test_restart_keeps_the_day_index(tmp_path):
     with gzip.open(os.path.join(tmp, t2.day, "meta.jsonl.gz"), "rt") as f:
         assert [json.loads(x)["i"] for x in f] == [0, 1, 2, 3]   # nothing written twice
     t2.close()
+
+
+def test_settle_asks_gamma_for_closed_markets(tmp_path, monkeypatch):
+    tmp = str(tmp_path)
+    tape = tr.Tape(tmp)
+    tape.register([MKT])
+    tape.close()
+    seen = []
+
+    class R:
+        status_code = 200
+
+        def json(self):
+            return [{"conditionId": "0xabc", "closed": True, "outcomePrices": '["0", "1"]'}]
+
+    class S:
+        def get(self, url, params=None, timeout=None):
+            seen.append(dict(params))
+            return R()
+
+    monkeypatch.setattr(tr.requests, "Session", lambda: S())
+    monkeypatch.setattr(tr.time, "sleep", lambda s: None)
+    tr.settle(tmp, days_back=0)
+    assert seen and seen[0].get("closed") == "true"
+    with gzip.open(os.path.join(tmp, tape.day, "outcomes.jsonl.gz"), "rt") as f:
+        assert [json.loads(x) for x in f] == [{"cid": "0xabc", "win0": 0}]

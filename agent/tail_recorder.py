@@ -383,7 +383,10 @@ def settle(root: str = ROOT, days_back: int = 10) -> None:
             part = todo[i:i + 50]
             try:
                 r = s.get("https://gamma-api.polymarket.com/markets",
-                          params=[("condition_ids", c) for c in part] + [("limit", 50)], timeout=30)
+                          # Gamma's /markets answers closed markets only when asked: without
+                          # closed=true it returns nothing for them (found 2026-11-28)
+                          params=[("condition_ids", c) for c in part] + [("limit", 50), ("closed", "true")],
+                          timeout=30)
                 rows = r.json() if r.status_code == 200 else []
             except (requests.RequestException, ValueError):
                 continue
