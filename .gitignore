@@ -100,6 +100,12 @@ agent/.soccer_live_settle.lock
 # nfl_live_recorder: raw in-play recordings (large, machine-local) and its lock
 agent/data/nfl_live/
 agent/.nfl_live_recorder.lock
+# tail_recorder: every book change and trade of upcoming soccer games (large, machine-local);
+# day_drift_soccer: the cached closed-market paths and tape (180MB, rebuilt by its fetch)
+agent/data/tail_tape/
+agent/data/day_drift_soccer/
+# goal_race_recorder: PM's sports feed + in-play soccer books on one clock (large, machine-local)
+agent/data/race_tape/
 
 # close_model.py team-state cache, rebuilt every 6h
 agent/data/close_model_teams.json
