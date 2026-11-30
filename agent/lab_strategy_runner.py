@@ -3,9 +3,15 @@
 A user describes an idea on Create, sees its strategy and backtest, and deploys
 it (`strategies` with source='lab', db/049) — or copies someone else's from the
 Marketplace, which is the same row under a new owner. This is what "deployed"
-means: every cycle, each running spec is held against today's Polymarket
-football boards, and a fixture that fits gets one paper trade — 1u at the real
-CLOB ask, logged before kickoff, settled on the token that was bought.
+means: every cycle, each running spec is held against today's Polymarket US
+football boards (pm_us.py), and a fixture that fits gets one paper trade — 1u at
+the real ask, plus the API taker fee of that day, logged before kickoff,
+settled on the side of the market that was bought.
+
+Polymarket US since 2026-11-30 (db/092), by the operator's direction: the
+product's market is the US. Trades placed before that were on polymarket.com
+(Gamma + CLOB) and are marked so (`paper_trades.venue = 'polymarket'`); the
+ones still open settle there, by the CLOB token, until none is left.
 
     cd agent && source ../ingest/.venv/bin/activate
     python lab_strategy_runner.py --once --dry-run    # one cycle, no writes
@@ -19,8 +25,9 @@ WHAT IT WILL NOT DO, each a way the live trade would silently stop being the
 rule the user tested:
 
   * Trade a competition the backtest never saw. "All leagues" in the Lab means
-    the leagues in bt_features, not every board Polymarket lists, and for
-    Over/Under only those with Over/Under prices in it.
+    the leagues in bt_features, which are exactly the ones Polymarket US lists
+    (pm_us.PM_US_LEAGUES), and for Over/Under only those with Over/Under
+    prices in it.
   * Enter early. The backtest bought at Pinnacle's CLOSE, so entries wait for
     the last ENTRY_WINDOW_MIN minutes before kickoff.
   * Trust Polymarket's title order for home and away. NBA titles are
@@ -30,7 +37,11 @@ rule the user tested:
   * Buy into a broken book. The 100-game review found the spread, not the
     depth, is what separates a price from a parked order.
   * Settle by "first outcome won". The resolver does that, which is a LOSS
-    recorded as a win on an Under. Settled here by the token actually bought.
+    recorded as a win on an Under. Settled here by the side actually bought
+    (an Under is the SHORT side of the 2.5 total, and wins when it settles 0).
+  * Leave the fee out. A Polymarket US API taker pays rate × p(1−p) a contract
+    (pm_us.fee_rate: 0.02085 while the 70% rebate runs, 0.0695 after), so
+    `entry_odds` is what the stake bought net of it, and the payout follows.
   * Guess a team's form. Everything a spec can ask about a team's recent games
     (rest, the last 5, its last game, its runs) is read live from ESPN, by the
     backtest's own definitions (`form_of`). A team whose history cannot be read,
@@ -64,13 +75,15 @@ import db_txn                                                      # noqa: E402
 import espn_stats                                                  # noqa: E402
 from fixture_match import MIN_SIDE_SCORE, team_score               # noqa: E402
 import pm_close                                                    # noqa: E402
-from late_goals_observer import _fetch_book                        # noqa: E402
+import pm_us                                                       # noqa: E402
 
 log = logging.getLogger("lab_runner")
 
 DATABASE_URL = os.getenv("DATABASE_URL")
-GAMMA = "https://gamma-api.polymarket.com"
+# polymarket.com, only to settle and price the trades placed there before
+# 2026-11-30. Nothing new is bought on it.
 CLOB = "https://clob.polymarket.com"
+VENUE = pm_us.VENUE
 
 # The season being traded, as a Lab season START year (2026-27 → 2026).
 CURRENT_SEASON = 2026
@@ -79,7 +92,6 @@ MAX_SPREAD = 0.05              # ask − bid; wider and the quote is not a price
 MIN_ASK_DEPTH_USD = 50.0       # notional on the top five ask levels
 MIN_ASK, MAX_ASK = 0.02, 0.98
 STAKE_UNITS = 1.0
-GAMMA_PAGES = 20               # 100 events a page (Gamma caps `limit` at 100)
 
 # What a spec can ask about a team's recent games, each under home_ and away_.
 # Read live since 2026-10-30 (they used to pause the agent: the most natural
@@ -91,47 +103,13 @@ TEAM_FIGURES = (
 FORM_FILTERS = tuple(f"{side}_{name}" for side in ("home", "away") for name in TEAM_FIGURES)
 RUN_CAP = 10                   # a run is counted this far back, on both sides (db/083)
 
-# Lab league code → the Polymarket competition tags that mean it, by slug and by
-# label (lowercased). Built from the tags actually stored in pm_markets and a
-# live board, 2026-09-11. Anything unlisted is NOT traded rather than guessed:
-# "Premier League (Kazakhstan)" and "Brazil Serie A" are real labels, which is
-# exactly why nothing here matches on a substring.
-PM_COMPETITIONS: dict[str, tuple[set[str], set[str]]] = {
-    "ENG-PR":  ({"epl", "premier-league"}, {"epl", "premier league", "english premier league"}),
-    "ENG-CH":  ({"efl-championship", "championship"}, {"efl championship", "championship"}),
-    "ENG-L1":  ({"efl-league-one", "league-one"}, {"efl league one", "league one"}),
-    "ENG-L2":  ({"efl-league-two", "league-two"}, {"efl league two", "league two"}),
-    "ENG-CON": ({"national-league"}, {"national league"}),
-    "ESP-LL":  ({"laliga", "la-liga"}, {"la liga", "laliga"}),
-    "ESP-L2":  ({"laliga-2", "la-liga-2", "segunda-division"}, {"la liga 2", "laliga 2", "segunda división", "segunda division"}),
-    "ITA-SA":  ({"sea", "serie-a"}, {"serie a"}),
-    "ITA-SB":  ({"seb", "serie-b"}, {"serie b"}),
-    "GER-BL1": ({"bundesliga"}, {"bundesliga"}),
-    "GER-BL2": ({"bundesliga-2", "2-bundesliga"}, {"bundesliga 2", "2. bundesliga"}),
-    "FRA-L1":  ({"ligue-1"}, {"ligue 1"}),
-    "FRA-L2":  ({"ligue-2"}, {"ligue 2"}),
-    "NED-ED":  ({"eredivisie"}, {"eredivisie"}),
-    "POR-PL":  ({"primeira-liga", "liga-portugal"}, {"primeira liga", "liga portugal"}),
-    "BEL-JPL": ({"belgium-pro-league", "jupiler-pro-league"}, {"belgium pro league", "jupiler pro league"}),
-    "TUR-SL":  ({"super-lig", "turkey-super-lig"}, {"süper lig", "super lig"}),
-    "GRE-SL":  ({"greece-super-league"}, {"greece super league", "super league greece"}),
-    "SCO-PR":  ({"scottish-premiership"}, {"scottish premiership"}),
-    "SCO-CH":  ({"scottish-championship"}, {"scottish championship"}),
-    "SCO-L1":  ({"scottish-league-one"}, {"scottish league one"}),
-    "SCO-L2":  ({"scottish-league-two"}, {"scottish league two"}),
-    "USA-MLS": ({"mls"}, {"mls"}),
-    "ARG-PD":  ({"arg"}, {"argentina primera división"}),
-    "BRA-SA":  ({"brazil-serie-a"}, {"brazil serie a"}),
-    "MEX-LMX": ({"mex"}, {"liga mx"}),
-    "JPN-J1":  ({"japan-j-league"}, {"japan j league"}),
-    "SWE-AL":  ({"sweden-allsvenskan"}, {"sweden allsvenskan"}),
-    "NOR-EL":  ({"norway-eliteserien"}, {"norway eliteserien"}),
-    "RUS-PL":  ({"rus"}, {"russian premier league"}),
-    "CHN-CSL": ({"chinese-super-league"}, {"chinese super league"}),
-    "DEN-SL":  ({"denmark-superliga"}, {"denmark superliga"}),
-    "AUT-BL":  ({"austria-bundesliga"}, {"austria bundesliga"}),
-}
-LAB_CODES = frozenset(PM_COMPETITIONS)
+# The Lab's leagues are the ones Polymarket US lists, one series slug each
+# (pm_us.PM_US_LEAGUES, checked against real fixtures on 2026-11-30). Scottish
+# Championship, League One and Two and the Danish Superliga left the Lab that
+# day: Polymarket US lists no market in them, so a backtest counting them would
+# count bets no agent can place. Same list as LEAGUES in site/app/lib/backtest.ts
+# and refresh_bt_features (db/092).
+LAB_CODES = frozenset(pm_us.PM_US_LEAGUES)
 
 # Football-Data's extra-league files carry a 1X2 close and nothing else: no
 # Over/Under, no opening price. So an Over/Under rule has never been tested on
@@ -139,16 +117,15 @@ LAB_CODES = frozenset(PM_COMPETITIONS)
 # market. Same list as NO_OU_LEAGUES in site/app/lib/backtest.ts.
 NO_OU_HISTORY = frozenset({
     "USA-MLS", "ARG-PD", "BRA-SA", "MEX-LMX", "JPN-J1", "SWE-AL", "NOR-EL", "RUS-PL",
-    "CHN-CSL", "DEN-SL", "AUT-BL",
+    "CHN-CSL", "AUT-BL",
 })
 
 # Where ESPN can confirm home/away. A league missing here can still run a rule
 # that does not care about sides (draw, over, under), and nothing else.
 #
-# ⚠️ Scottish League One and Two are out on purpose. ESPN answers sco.3 and sco.4
-#    happily, with the 2025-26 season frozen on 2025-09-27 (checked 2026-10-31): a
-#    fixture it still lists could confirm the wrong way round, and a team's form
-#    would be a year old. A code answering is not a code being current.
+# ⚠️ Scottish League One and Two were out on purpose before they left the Lab:
+#    ESPN answers sco.3 and sco.4 happily, with the 2025-26 season frozen on
+#    2025-09-27 (checked 2026-10-31). A code answering is not a code being current.
 ESPN_CODE = {
     "ENG-PR": "eng.1", "ENG-CH": "eng.2", "ENG-L1": "eng.3", "ENG-L2": "eng.4",
     "ENG-CON": "eng.5",
@@ -156,10 +133,10 @@ ESPN_CODE = {
     "GER-BL1": "ger.1", "GER-BL2": "ger.2", "FRA-L1": "fra.1", "FRA-L2": "fra.2",
     "NED-ED": "ned.1", "POR-PL": "por.1", "BEL-JPL": "bel.1", "TUR-SL": "tur.1",
     "GRE-SL": "gre.1",
-    "SCO-PR": "sco.1", "SCO-CH": "sco.2",
+    "SCO-PR": "sco.1",
     "USA-MLS": "usa.1", "ARG-PD": "arg.1", "BRA-SA": "bra.1", "MEX-LMX": "mex.1",
     "JPN-J1": "jpn.1", "SWE-AL": "swe.1", "NOR-EL": "nor.1", "RUS-PL": "rus.1",
-    "CHN-CSL": "chn.1", "DEN-SL": "den.1", "AUT-BL": "aut.1",
+    "CHN-CSL": "chn.1", "AUT-BL": "aut.1",
 }
 
 # ESPN codes whose `season=2025` means the calendar year 2025. Every other league
@@ -168,9 +145,6 @@ ESPN_CODE = {
 CALENDAR_YEAR_ESPN = frozenset({"usa.1", "arg.1", "bra.1", "swe.1", "nor.1", "chn.1"})
 
 _TITLE_RE = re.compile(r"^(.+?)\s+vs\.?\s+(.+?)$", re.I)
-_WIN_RE = re.compile(r"^will\s+(?P<team>.+?)\s+win(?:\s+on\s+[\d-]+)?\??$", re.I)
-_DRAW_RE = re.compile(r"\bdraw\b", re.I)
-_OU25_RE = re.compile(r"\bO/U\s*2\.5\b", re.I)
 
 
 # ── the spec ─────────────────────────────────────────────────────────────────
@@ -191,6 +165,9 @@ def run_blocker(spec: dict) -> str | None:
         return ("This rule does not say which team it backs: it has to name one, "
                 "or say the favourite or the underdog.")
     leagues = spec.get("leagues")
+    if leagues and not LAB_CODES.intersection(leagues):
+        return ("Polymarket US lists no market in this league, so this agent has "
+                "nowhere to trade it.")
     if spec.get("market") == "ou25" and leagues and NO_OU_HISTORY.issuperset(leagues):
         return ("We hold no Over/Under prices for this league, so this rule has never "
                 "been tested and running it would trade blind.")
@@ -398,43 +375,18 @@ def team_history(code: str, team_id: str, kickoff: datetime, get=espn_stats.team
 
 # ── reading a Polymarket event ───────────────────────────────────────────────
 
-def _jl(v) -> list:
-    if isinstance(v, list):
-        return v
-    try:
-        out = json.loads(v or "[]")
-        return out if isinstance(out, list) else []
-    except (TypeError, ValueError):
-        return []
-
-
-def _f(v) -> float | None:
-    try:
-        return float(v)
-    except (TypeError, ValueError):
-        return None
-
-
 def competition_code(event: dict) -> str | None:
-    """The one Lab league this event belongs to, or None — including when its
-    tags point at two different leagues, which is ambiguity, not a choice."""
-    hits: set[str] = set()
-    for t in event.get("tags") or []:
-        slug = str(t.get("slug") or "").strip().lower()
-        label = str(t.get("label") or "").strip().lower()
-        for code, (slugs, labels) in PM_COMPETITIONS.items():
-            if slug in slugs or label in labels:
-                hits.add(code)
-    return hits.pop() if len(hits) == 1 else None
+    """The one Lab league this event belongs to: its series slug on Polymarket
+    US (pm_us.lab_code), or None for a league the Lab does not hold."""
+    return event.get("lab_code") or pm_us.lab_code(event)
 
 
 def is_full_match_event(title: str) -> bool:
     """The main fixture event, or its "More Markets" sibling.
 
-    Polymarket splits one fixture across sibling events — "A vs. B - Halftime
-    Result", "- Exact Score", "- Second Half Result". Those carry questions a
-    draw pattern matches happily ("Will the first half end in a draw?"), and a
-    Lab spec is always about the full 90 minutes."""
+    polymarket.com split one fixture across sibling events — "A vs. B - Halftime
+    Result", "- Exact Score". Polymarket US keeps every market of a fixture on
+    one event, but a title with a suffix is still never read as the match."""
     m = re.search(r"\s+-\s+(.+)$", title or "")
     return m is None or m.group(1).strip().lower() == "more markets"
 
@@ -446,7 +398,7 @@ def teams_from_title(title: str) -> tuple[str, str] | None:
 
 
 def kickoff_of(event: dict) -> datetime | None:
-    raw = event.get("startTime") or next(
+    raw = event.get("startTime") or event.get("startDate") or next(
         (m.get("gameStartTime") for m in event.get("markets") or [] if m.get("gameStartTime")), None)
     if not raw:
         return None
@@ -456,45 +408,13 @@ def kickoff_of(event: dict) -> datetime | None:
         return None
 
 
-def _leg(m: dict, outcome: str) -> dict | None:
-    toks, outs, prices = _jl(m.get("clobTokenIds")), _jl(m.get("outcomes")), _jl(m.get("outcomePrices"))
-    labels = [str(o).strip().lower() for o in outs]
-    if len(toks) != len(labels) or outcome not in labels:
-        return None
-    i = labels.index(outcome)
-    return {"token_id": str(toks[i]), "mid": _f(prices[i]) if i < len(prices) else None,
-            "condition_id": m.get("conditionId"), "question": m.get("question") or "",
-            "outcome": outs[i]}
-
-
 def parse_markets(event: dict) -> dict:
-    """The markets a Lab spec can buy: the three 1X2 legs and O/U 2.5.
-
-    Families come from `sportsMarketType`, never the question text — "… O/U 2.5
-    Corners" matches a goals pattern perfectly. Over/Under come from the outcome
-    LABELS, never their order."""
-    out: dict = {"win": {}, "draw": None, "ou25": None}
-    for m in event.get("markets") or []:
-        if m.get("closed") or m.get("active") is False:
-            continue
-        kind = str(m.get("sportsMarketType") or "").lower()
-        q = str(m.get("question") or "").strip()
-        rem = q.split(": ", 1)[1] if ": " in q else q
-        if kind == "moneyline":
-            leg = _leg(m, "yes")
-            if leg is None:
-                continue
-            if _DRAW_RE.search(rem):
-                out["draw"] = leg
-            else:
-                w = _WIN_RE.match(rem)
-                if w:
-                    out["win"][w.group("team").strip()] = leg
-        elif kind == "totals" and _OU25_RE.search(q):
-            over, under = _leg(m, "over"), _leg(m, "under")
-            if over and under:
-                out["ou25"] = {"over": over, "under": under}
-    return out
+    """The markets a Lab spec can buy: the three 1X2 legs and O/U 2.5, as
+    {"win": {team: leg}, "draw": leg, "ou25": {"over": leg, "under": leg}} with
+    leg = {slug, side, question, outcome, team, mid}. Families from
+    `sportsMarketType` and sides from the market's long/short, never from text
+    or order: pm_us.parse_markets."""
+    return pm_us.parse_markets(event)
 
 
 def orientation(pm_home: str, pm_away: str, fixtures: list) -> tuple[str | None, object | None]:
@@ -648,10 +568,11 @@ def decision_row(strategy_id: int, spec: dict, ev: EventView, stage: str, reason
     if forms is not None:
         form = {side: (asdict(f) if f else None) for side, f in zip(("home", "away"), forms)}
     return {
-        "strategy_id": strategy_id, "variant_id": variant_id, "event_title": fixture_title(ev.title), "kickoff": ev.kickoff,
+        "strategy_id": strategy_id, "variant_id": variant_id, "venue": VENUE,
+        "event_title": fixture_title(ev.title), "kickoff": ev.kickoff,
         "leg_side": str(spec.get("side") or ""), "competition": ev.code,
         "home": ev.home, "away": ev.away, "outcome": label or None,
-        "token_id": (leg or {}).get("token_id"), "condition_id": (leg or {}).get("condition_id"),
+        "market_slug": (leg or {}).get("slug"), "side": (leg or {}).get("side"),
         "stage": stage, "reason": reason[:200],
         "minutes_to_ko": round((ev.kickoff - now).total_seconds() / 60, 1),
         "gamma_mid": (leg or {}).get("mid"),
@@ -667,14 +588,16 @@ def merge_decisions(rows: list[dict]) -> list[dict]:
     touch a row twice. Pure."""
     best: dict[tuple, dict] = {}
     for r in rows:
-        k = (r["strategy_id"], r.get("variant_id"), r["event_title"], r["kickoff"], r["leg_side"])
+        k = (r["strategy_id"], r.get("variant_id"), r.get("venue"), r["event_title"], r["kickoff"],
+             r["leg_side"])
         if k not in best or STAGE_RANK[r["stage"]] > STAGE_RANK[best[k]["stage"]]:
             best[k] = r
     return list(best.values())
 
 
-DECISION_COLS = ("strategy_id", "variant_id", "event_title", "kickoff", "leg_side", "competition", "home",
-                 "away", "outcome", "token_id", "condition_id", "stage", "reason",
+# `gamma_mid` keeps its name (db/087) and holds the board's mid on Polymarket US.
+DECISION_COLS = ("strategy_id", "variant_id", "venue", "event_title", "kickoff", "leg_side",
+                 "competition", "home", "away", "outcome", "market_slug", "side", "stage", "reason",
                  "minutes_to_ko", "gamma_mid", "bid", "ask", "ask_depth_usd", "form",
                  "paper_trade_id")
 
@@ -691,13 +614,13 @@ def write_decisions(conn, rows: list[dict]) -> int:
         with conn.cursor() as cur:
             psycopg2.extras.execute_values(cur, f"""
                 INSERT INTO lab_decisions ({", ".join(DECISION_COLS)}) VALUES %s
-                ON CONFLICT (strategy_id, variant_id, event_title, kickoff, leg_side) DO UPDATE SET
+                ON CONFLICT (strategy_id, variant_id, venue, event_title, kickoff, leg_side) DO UPDATE SET
                     last_seen_at = now(), looks = lab_decisions.looks + 1,
                     home = coalesce(EXCLUDED.home, lab_decisions.home),
                     away = coalesce(EXCLUDED.away, lab_decisions.away),
                     outcome = coalesce(EXCLUDED.outcome, lab_decisions.outcome),
-                    token_id = coalesce(EXCLUDED.token_id, lab_decisions.token_id),
-                    condition_id = coalesce(EXCLUDED.condition_id, lab_decisions.condition_id),
+                    market_slug = coalesce(EXCLUDED.market_slug, lab_decisions.market_slug),
+                    side = coalesce(EXCLUDED.side, lab_decisions.side),
                     stage = EXCLUDED.stage, reason = EXCLUDED.reason,
                     minutes_to_ko = EXCLUDED.minutes_to_ko, gamma_mid = EXCLUDED.gamma_mid,
                     bid = EXCLUDED.bid, ask = EXCLUDED.ask,
@@ -733,42 +656,35 @@ def book_verdict(book: dict | None, spec: dict) -> str | None:
 # ── the network ──────────────────────────────────────────────────────────────
 
 def fetch_upcoming(now: datetime, minutes: int | None = None) -> list[dict]:
-    """Soccer events kicking off inside the entry window, not yet started.
+    """Polymarket US soccer events of the Lab's leagues kicking off inside the
+    entry window, not yet started, each with all its markets (pm_us.upcoming).
 
-    Bounded by `end_date_*` given as plain DATES. A fixture event's `endDate`
-    equals its kick-off, so this is a kick-off filter in all but name; and Gamma
-    silently drops negRisk match events when the bound is an ISO timestamp (see
-    paper_trader.fetch_pm_markets_today). Unbounded, `order=startTime` opens on
-    hundreds of stale, never-closed events from February — twelve pages in it
-    had not reached September, so the first version of this saw 0 fixtures in a
-    24-hour window with 863 on the board (2026-09-11). The window does the exact
-    bounding, client-side."""
+    A league at a time: Polymarket US files every fixture under its league's
+    series, so there is no 863-event board to page through and nothing to guess
+    from tags. A gateway that did not answer is logged and gives no fixtures
+    this cycle; the next cycle is five minutes away."""
     horizon = now + timedelta(minutes=minutes or ENTRY_WINDOW_MIN)
-    params = {
-        "tag_slug": "soccer", "closed": "false", "limit": 100,
-        "order": "startTime", "ascending": "true",
-        "end_date_min": now.strftime("%Y-%m-%d"),
-        "end_date_max": (horizon + timedelta(days=1)).strftime("%Y-%m-%d"),
-    }
-    out: list[dict] = []
-    for page in range(GAMMA_PAGES):
-        try:
-            r = requests.get(f"{GAMMA}/events", params={**params, "offset": page * 100}, timeout=20)
-            r.raise_for_status()
-            batch = r.json()
-        except Exception as exc:                        # noqa: BLE001
-            log.warning(f"[lab_runner] gamma page {page}: {exc}")
-            break
-        if not isinstance(batch, list) or not batch:
-            break
-        for ev in batch:
-            ko = kickoff_of(ev)
-            if ko and now < ko <= horizon and not ev.get("live") and not ev.get("ended"):
-                out.append(ev)
-        last = kickoff_of(batch[-1])
-        if len(batch) < 100 or (last and last > horizon):
-            break
-    return out
+    events = pm_us.upcoming(now, horizon)
+    if events is None:
+        log.warning("[lab_runner] Polymarket US gateway did not answer: no fixtures this cycle")
+        return []
+    return events
+
+
+def fetch_book(leg: dict) -> dict | None:
+    """The executable book for the side of the market a leg buys."""
+    return pm_us.book(leg["slug"], leg["side"])
+
+
+def fee_now(now: datetime | None = None) -> float:
+    """The API taker fee coefficient a trade placed now pays (pm_us.fee_rate)."""
+    return pm_us.fee_rate(now)
+
+
+def entry_odds_net(ask: float, rate: float) -> float:
+    """Decimal odds a 1u stake actually buys at `ask` once the taker fee is paid:
+    1u buys 1 / cost_per_share contracts, each paying 1 if it wins."""
+    return 1.0 / pm_us.cost_per_share(ask, rate)
 
 
 def _clob_winner(condition_id: str) -> dict[str, bool] | None:
@@ -815,44 +731,52 @@ def running_strategies(conn) -> list[dict]:
     return ok
 
 
-def already_in(conn, strategy_id: int, condition_ids: list[str]) -> bool:
-    if not condition_ids:
+def already_in(conn, strategy_id: int, slugs: list[str]) -> bool:
+    """Has this agent already bought any market of this fixture on Polymarket US?"""
+    if not slugs:
         return False
     with conn.cursor() as cur:
         cur.execute("""SELECT 1 FROM paper_trades pt JOIN pm_markets pm ON pm.id = pt.market_id
-                        WHERE pt.strategy_id = %s AND pm.platform = 'polymarket'
-                          AND pm.external_id = ANY(%s) LIMIT 1""", (strategy_id, condition_ids))
+                        WHERE pt.strategy_id = %s AND pm.platform = %s
+                          AND pm.external_id = ANY(%s) LIMIT 1""", (strategy_id, VENUE, slugs))
         return cur.fetchone() is not None
 
 
-def write_trade(conn, strat: dict, ev: EventView, leg: dict, label: str, book: dict) -> int:
+def write_trade(conn, strat: dict, ev: EventView, leg: dict, label: str, book: dict,
+                now: datetime | None = None) -> int:
+    """One paper trade on Polymarket US. `entry_price` is the ask paid a
+    contract; `entry_odds` is what the stake bought net of the taker fee, so
+    settle's payout (stake × entry_odds) is net of it too."""
     ask = float(book["best_ask"])
-    meta = {"event_title": ev.title, "competition": ev.code, "token_id": leg["token_id"],
-            "outcome": leg["outcome"], "home": ev.home, "away": ev.away}
+    rate = fee_now(now)
+    odds = entry_odds_net(ask, rate)
+    meta = {"event_title": ev.title, "competition": ev.code, "slug": leg["slug"],
+            "side": leg["side"], "outcome": leg["outcome"], "home": ev.home, "away": ev.away}
     reasoning = (
         f"Lab agent — \"{(strat.get('theory') or strat['name'])[:200]}\". {label}, "
-        f"{ev.code}, kick-off {ev.kickoff:%Y-%m-%d %H:%M}Z. Bought at the CLOB ask "
-        f"{ask:.3f} ({1 / ask:.2f}), bid {book['best_bid']:.3f}, ask depth "
-        f"${book['ask_depth_usd']:.0f}. 1u flat, PAPER."
+        f"{ev.code}, kick-off {ev.kickoff:%Y-%m-%d %H:%M}Z. Bought on Polymarket US at the "
+        f"ask {ask:.3f}, bid {book['best_bid']:.3f}, ask depth ${book['ask_depth_usd']:.0f}; "
+        f"API taker fee {rate:g} x p(1-p), so {odds:.2f} net. 1u flat, PAPER."
     )
     with db_txn.atomic(conn):
         with conn.cursor() as cur:
             cur.execute("""
                 INSERT INTO pm_markets (platform, external_id, title, market_type,
                                         resolution_time, status, raw_metadata, ingested_at)
-                VALUES ('polymarket', %s, %s, %s, %s, 'active', %s::jsonb, now())
+                VALUES (%s, %s, %s, %s, %s, 'active', %s::jsonb, now())
                 ON CONFLICT (platform, external_id) DO UPDATE
                    SET title = EXCLUDED.title, resolution_time = EXCLUDED.resolution_time
                 RETURNING id""",
-                (leg["condition_id"], leg["question"] or label,
+                (VENUE, leg["slug"], leg["question"] or label,
                  "over_under" if "2.5" in label else "1x2", ev.kickoff, json.dumps(meta)))
             market_id = cur.fetchone()[0]
             cur.execute("""
                 INSERT INTO paper_trades (strategy_id, market_id, outcome, entry_price, entry_odds,
-                                          stake_units, reasoning, pm_token_id, pm_live, placed_at)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, false, now()) RETURNING id""",
-                (strat["id"], market_id, label, ask, round(1 / ask, 4), STAKE_UNITS,
-                 reasoning, leg["token_id"]))
+                                          stake_units, reasoning, pm_live, placed_at,
+                                          venue, fee_rate, pm_side)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, false, now(), %s, %s, %s) RETURNING id""",
+                (strat["id"], market_id, label, ask, round(odds, 4), STAKE_UNITS,
+                 reasoning, VENUE, rate, leg["side"]))
             return cur.fetchone()[0]
 
 
@@ -989,7 +913,7 @@ def run_once(dry_run: bool = False, adhoc_spec: dict | None = None) -> int:
     events = fetch_upcoming(now, max(a["window"] for a in arms))
     espn_cache: dict[tuple, list] = {}
     form_cache: dict[tuple, TeamForm | None] = {}
-    books: dict[str, dict | None] = {}
+    books: dict[tuple, dict | None] = {}
     entered = considered = shadowed = 0
     decisions: list[dict] = []
     for raw in events:
@@ -997,14 +921,22 @@ def run_once(dry_run: bool = False, adhoc_spec: dict | None = None) -> int:
             continue
         code = competition_code(raw)
         teams = teams_from_title(raw.get("title") or "")
-        if not code or not teams:
+        kickoff = kickoff_of(raw)
+        if kickoff is None or not code or not teams:
             continue
-        ev = EventView(code=code, title=raw.get("title") or "", kickoff=kickoff_of(raw),
-                       markets=parse_markets(raw))
-        to_ko = (ev.kickoff - now).total_seconds() / 60
+        to_ko = (kickoff - now).total_seconds() / 60
         live = [a for a in arms if to_ko <= a["window"]]
         if not live:
             continue
+        # The listing carries the 1X2 only; Over/Under lives on the full event,
+        # one request a fixture, asked only when a rule here wants it.
+        if raw.get("slug") and any(leg.get("market") == "ou25"
+                                   for a in live for leg in flat_legs(a["spec"])):
+            full = pm_us.event(raw["slug"])
+            if full:
+                raw = {**full, "lab_code": code}
+        ev = EventView(code=code, title=raw.get("title") or "", kickoff=kickoff,
+                       markets=parse_markets(raw))
         if any(needs_sides(leg) for a in live for leg in flat_legs(a["spec"])) and code in ESPN_CODE:
             orient, fixture = orientation(teams[0], teams[1], espn_around(code, ev.kickoff, espn_cache))
             if orient == "same":
@@ -1029,11 +961,11 @@ def run_once(dry_run: bool = False, adhoc_spec: dict | None = None) -> int:
                 continue
             if vid is None:
                 considered += 1
-                cids = [x["condition_id"] for x in (
+                slugs = sorted({x["slug"] for x in (
                     list((ev.markets.get("win") or {}).values())
                     + [ev.markets.get("draw")]
-                    + list((ev.markets.get("ou25") or {}).values())) if x and x.get("condition_id")]
-                if conn is not None and already_in(conn, strat["id"], cids):
+                    + list((ev.markets.get("ou25") or {}).values())) if x and x.get("slug")})
+                if conn is not None and already_in(conn, strat["id"], slugs):
                     continue
             elif (vid, fixture_title(ev.title), ev.kickoff) in shadow_done:
                 continue
@@ -1047,9 +979,10 @@ def run_once(dry_run: bool = False, adhoc_spec: dict | None = None) -> int:
                     log.info(f"[lab_runner] {tag} {label}: skip — {bad}")
                     note("form", bad, leg, label, forms=forms)
                     continue
-            if leg["token_id"] not in books:
-                books[leg["token_id"]] = _fetch_book({"token_id": leg["token_id"]})
-            book = books[leg["token_id"]]
+            key = (leg["slug"], leg["side"])
+            if key not in books:
+                books[key] = fetch_book(leg)
+            book = books[key]
             bad = book_verdict(book, spec)
             if bad:
                 log.info(f"[lab_runner] {tag} {label}: skip — {bad}")
@@ -1089,10 +1022,14 @@ def run_once(dry_run: bool = False, adhoc_spec: dict | None = None) -> int:
 
 
 def settle() -> int:
+    """Settle the Lab agents' finished trades on whichever venue they were
+    placed: Polymarket US by the bought SIDE of the market's settlement, and
+    the polymarket.com trades from before 2026-11-30 by their CLOB token."""
     conn = _conn()
     with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
         cur.execute("""
-            SELECT pt.id, pt.pm_token_id, pt.stake_units, pt.entry_odds, pm.external_id
+            SELECT pt.id, pt.pm_token_id, pt.pm_side, pt.stake_units, pt.entry_odds,
+                   pm.external_id, pm.platform
               FROM paper_trades pt
               JOIN strategies s ON s.id = pt.strategy_id
               JOIN pm_markets pm ON pm.id = pt.market_id
@@ -1100,38 +1037,48 @@ def settle() -> int:
                AND pm.resolution_time < now() - interval '2 hours'""")
         pending = [dict(r) for r in cur.fetchall()]
     # Every network call first, no transaction open (db_txn.py).
-    winners = {cid: _clob_winner(cid) for cid in {p["external_id"] for p in pending}}
-    settled = 0
-    for p in pending:
+    us = [p for p in pending if p["platform"] == VENUE]
+    com = [p for p in pending if p["platform"] != VENUE]
+    settlements = {slug: pm_us.settlement(slug) for slug in {p["external_id"] for p in us}}
+    winners = {cid: _clob_winner(cid) for cid in {p["external_id"] for p in com}}
+    results: list[tuple[int, bool]] = []
+    for p in us:
+        won = pm_us.won(settlements.get(p["external_id"]), p["pm_side"] or "long")
+        if won is not None:
+            results.append((p["id"], won))
+    for p in com:
         w = winners.get(p["external_id"])
-        if not w or p["pm_token_id"] not in w:
-            continue
-        won = w[p["pm_token_id"]]
+        if w and p["pm_token_id"] in w:
+            results.append((p["id"], w[p["pm_token_id"]]))
+    for trade_id, won in results:
         with conn.cursor() as cur:
             cur.execute("""UPDATE paper_trades
                               SET result = %s,
                                   payout_units = CASE WHEN %s THEN stake_units * entry_odds ELSE 0 END,
                                   resolved_at = now()
                             WHERE id = %s AND result IS NULL""",
-                        ("won" if won else "lost", won, p["id"]))
-        settled += 1
-    log.info(f"[lab_runner] settled {settled} of {len(pending)} finished trades")
+                        ("won" if won else "lost", won, trade_id))
+    log.info(f"[lab_runner] settled {len(results)} of {len(pending)} finished trades "
+             f"({len(us)} on Polymarket US, {len(com)} on polymarket.com)")
     try:
         fill_closes(conn)
+        fill_closes_us(conn)
         fill_decision_results(conn, winners)
+        fill_decision_results_us(conn, settlements)
     except psycopg2.Error as exc:
         log.warning(f"[lab_runner] closes / decision results not written: {exc}")
-    return settled
+    return len(results)
 
 
-CLOSE_BATCH = 400              # tokens asked for a close per settle run
+CLOSE_BATCH = 400              # tokens / markets asked for a close per settle run
 RESULT_BATCH = 300             # markets asked for a winner per settle run
 NO_CLOSE_AFTER_H = 6           # tries this long after kick-off, then gives up
+HISTORY_DAYS_US = 1            # Polymarket US custom ranges are for windows inside a day
 
 
 def fill_closes(conn, get_close=pm_close.close_from_history) -> int:
-    """Polymarket's price at kick-off, for the decision log (entered and skipped
-    rows) and for the agents' own trades, where it becomes `pm_clv`.
+    """polymarket.com's price at kick-off, for the decision rows and trades placed
+    there before 2026-11-30 (token_id set). Polymarket US is fill_closes_us.
 
     The last 1-minute point at or before kick-off, at most 5 minutes old and
     never 0 or 1 (pm_close). Only within 7 days: past that the series can come
@@ -1192,10 +1139,73 @@ def fill_closes(conn, get_close=pm_close.close_from_history) -> int:
     return len(found)
 
 
+def fill_closes_us(conn, get_close=pm_us.close_at) -> int:
+    """Polymarket US's price at kick-off for the decision rows and trades placed
+    there: the side's mid from the last /price-history point at or before
+    kick-off, at most 5 minutes old, never 0 or 1 (pm_us.close_at, pm_close's
+    rules). Asked within a day of kick-off; a market with no point
+    NO_CLOSE_AFTER_H hours after kick-off is marked 'none'."""
+    with conn.cursor() as cur:
+        cur.execute("""
+            SELECT market_slug, coalesce(side, 'long'), kickoff FROM lab_decisions
+             WHERE venue = %(venue)s AND close_source IS NULL AND market_slug IS NOT NULL
+               AND kickoff < now() - make_interval(mins => %(lag)s)
+               AND kickoff > now() - make_interval(days => %(days)s)
+            UNION
+            SELECT pm.external_id, coalesce(pt.pm_side, 'long'), pm.resolution_time FROM paper_trades pt
+              JOIN strategies s ON s.id = pt.strategy_id
+              JOIN pm_markets pm ON pm.id = pt.market_id
+             WHERE s.source = 'lab' AND pm.platform = %(venue)s AND pt.pm_closing_price IS NULL
+               AND pm.resolution_time < now() - make_interval(mins => %(lag)s)
+               AND pm.resolution_time > now() - make_interval(days => %(days)s)
+             ORDER BY 3 LIMIT %(n)s""",
+                    {"venue": VENUE, "lag": pm_close.SETTLE_LAG_MIN, "days": HISTORY_DAYS_US,
+                     "n": CLOSE_BATCH})
+        todo = cur.fetchall()
+    if not todo:
+        return 0
+    found, gave_up = [], []
+    now = datetime.now(timezone.utc)
+    for slug, side, kickoff in todo:
+        hit = get_close(slug, kickoff, side)
+        if hit is not None:
+            found.append((slug, side, kickoff, datetime.fromtimestamp(hit[0], timezone.utc), hit[1]))
+        elif now - kickoff > timedelta(hours=NO_CLOSE_AFTER_H):
+            gave_up.append((slug, side, kickoff))
+    with db_txn.atomic(conn):
+        with conn.cursor() as cur:
+            for slug, side, kickoff, at, price in found:
+                cur.execute("""UPDATE lab_decisions SET close_price = %s, close_at = %s,
+                                      close_source = 'pmus_history_1m'
+                                WHERE venue = %s AND market_slug = %s AND coalesce(side, 'long') = %s
+                                  AND kickoff = %s AND close_source IS NULL""",
+                            (price, at, VENUE, slug, side, kickoff))
+                cur.execute("""UPDATE paper_trades pt
+                                  SET pm_closing_price = %s, pm_closing_at = %s,
+                                      pm_clv = round(%s::numeric / pt.entry_price - 1, 5),
+                                      pm_clv_source = 'pmus_history_1m'
+                                 FROM strategies s, pm_markets pm
+                                WHERE s.id = pt.strategy_id AND pm.id = pt.market_id
+                                  AND s.source = 'lab' AND pm.platform = %s AND pm.external_id = %s
+                                  AND coalesce(pt.pm_side, 'long') = %s
+                                  AND pm.resolution_time = %s AND pt.pm_closing_price IS NULL
+                                  AND pt.entry_price > 0""",
+                            (price, at, price, VENUE, slug, side, kickoff))
+            for slug, side, kickoff in gave_up:
+                cur.execute("""UPDATE lab_decisions SET close_source = 'none'
+                                WHERE venue = %s AND market_slug = %s AND coalesce(side, 'long') = %s
+                                  AND kickoff = %s AND close_source IS NULL""",
+                            (VENUE, slug, side, kickoff))
+    log.info(f"[lab_runner] Polymarket US closes: {len(found)} found, {len(gave_up)} given up, "
+             f"of {len(todo)} asked")
+    return len(found)
+
+
 def fill_decision_results(conn, known: dict | None = None, get_winner=None) -> int:
-    """Did the leg the rule would have bought win? The CLOB `winner` flag of that
-    token, as the agents' own trades are settled; skipped rows included, which
-    is the point. `known` reuses the winners settle() already fetched."""
+    """Did the leg the rule would have bought win? polymarket.com rows (token_id
+    set): the CLOB `winner` flag of that token, as the agents' own trades were
+    settled; skipped rows included, which is the point. `known` reuses the
+    winners settle() already fetched. Polymarket US is fill_decision_results_us."""
     get_winner = get_winner or _clob_winner
     with conn.cursor() as cur:
         cur.execute("""
@@ -1222,6 +1232,40 @@ def fill_decision_results(conn, known: dict | None = None, get_winner=None) -> i
             n = cur.rowcount
     log.info(f"[lab_runner] decision results: {n} rows from {sum(1 for w in winners.values() if w)} "
              f"settled markets of {len(cids)} asked")
+    return n
+
+
+def fill_decision_results_us(conn, known: dict | None = None, get_settlement=None) -> int:
+    """Did the leg win, for Polymarket US rows: the market's settlement read
+    for the side the rule would have bought (pm_us.won). `known` reuses the
+    settlements settle() already fetched."""
+    get_settlement = get_settlement or pm_us.settlement
+    with conn.cursor() as cur:
+        cur.execute("""
+            SELECT DISTINCT market_slug FROM lab_decisions
+             WHERE venue = %s AND won IS NULL AND market_slug IS NOT NULL
+               AND kickoff < now() - interval '2 hours'
+               AND kickoff > now() - interval '30 days'
+             LIMIT %s""", (VENUE, RESULT_BATCH))
+        slugs = [r[0] for r in cur.fetchall()]
+    if not slugs:
+        return 0
+    known = known or {}
+    settled = {s: known[s] if known.get(s) is not None else get_settlement(s) for s in slugs}
+    rows = [(pm_us.won(v, side), slug, side) for slug, v in settled.items() if v in (0.0, 1.0)
+            for side in ("long", "short")]
+    if not rows:
+        return 0
+    with db_txn.atomic(conn):
+        with conn.cursor() as cur:
+            psycopg2.extras.execute_values(cur, """
+                UPDATE lab_decisions d SET won = v.won, settled_at = now()
+                  FROM (VALUES %s) AS v(won, market_slug, side)
+                 WHERE d.venue = '""" + VENUE + """' AND d.market_slug = v.market_slug
+                   AND coalesce(d.side, 'long') = v.side AND d.won IS NULL""", rows)
+            n = cur.rowcount
+    log.info(f"[lab_runner] Polymarket US decision results: {n} rows from "
+             f"{sum(1 for v in settled.values() if v in (0.0, 1.0))} settled markets of {len(slugs)} asked")
     return n
 
 

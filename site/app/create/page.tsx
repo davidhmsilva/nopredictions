@@ -556,8 +556,8 @@ export default function CreatePage() {
               deploy it.
             </li>
             <li>
-              A deployed agent places one paper bet of 1 unit per game that fits, at Polymarket&apos;s
-              real price, and settles it on the result. Practice money, real prices: the record is
+              A deployed agent places one paper bet of 1 unit per game that fits, at Polymarket US&apos;s
+              real price plus its trading fee, and settles it on the result. Practice money, real prices: the record is
               real, the money is not.
             </li>
             <li>

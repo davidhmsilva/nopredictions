@@ -1,0 +1,8 @@
+{
+ "status": 404,
+ "body": {
+  "code": 5,
+  "message": "Settlement not found for market atc-epl-cov-ips-2026-12-01-cov",
+  "details": []
+ }
+}

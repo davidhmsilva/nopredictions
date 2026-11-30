@@ -1,0 +1,953 @@
+{
+ "id": "305507",
+ "slug": "epl-cov-ips-2026-12-01",
+ "title": "Coventry City FC vs. Ipswich Town FC",
+ "startDate": "2026-12-01T20:00:00Z",
+ "startTime": "2026-12-01T20:00:00Z",
+ "seriesSlug": "epl-2025",
+ "period": "NS",
+ "score": null,
+ "elapsed": null,
+ "live": null,
+ "ended": null,
+ "closed": false,
+ "active": true,
+ "gameId": 90114196,
+ "fixtureId": "",
+ "teams": [
+  {
+   "id": 9012,
+   "name": "Coventry City FC",
+   "abbreviation": "cov",
+   "league": "epl",
+   "ordering": null,
+   "alias": "",
+   "safeName": "",
+   "providerId": 2051
+  },
+  {
+   "id": 2715,
+   "name": "Ipswich Town FC",
+   "abbreviation": "ips",
+   "league": "epl",
+   "ordering": null,
+   "alias": "The Blues",
+   "safeName": "Ipswich Town",
+   "providerId": 2133
+  }
+ ],
+ "markets": [
+  {
+   "id": "2859696",
+   "slug": "atc-epl-cov-ips-2026-12-01-cov",
+   "question": "Will Coventry City FC win against Ipswich Town FC in the Premier League match scheduled for Dec 1, 2026?",
+   "sportsMarketType": "soccer_team_full_time_winner",
+   "marketType": "drawable_outcome",
+   "active": true,
+   "closed": false,
+   "feeCoefficient": 0.11,
+   "outcomes": "[\"Yes\",\"No\"]",
+   "outcomePrices": "[\"0.4000\",\"0.4100\"]",
+   "gameStartTime": "2026-12-01T20:00:00Z",
+   "status": "MARKET_STATUS_OPEN",
+   "marketSides": [
+    {
+     "id": "5718750",
+     "identifier": "atc-epl-cov-ips-2026-12-01-cov",
+     "description": "Yes",
+     "price": "0.4000",
+     "long": true,
+     "teamId": 9012,
+     "quote": {
+      "value": "0.4100",
+      "currency": "USD"
+     },
+     "tradable": true,
+     "team": {
+      "id": 9012,
+      "name": "Coventry City FC",
+      "abbreviation": "cov",
+      "league": "epl",
+      "ordering": "home",
+      "alias": "",
+      "safeName": ""
+     }
+    },
+    {
+     "id": "5718751",
+     "identifier": "atc-epl-cov-ips-2026-12-01-cov",
+     "description": "No",
+     "price": "0.4100",
+     "long": false,
+     "teamId": 9012,
+     "quote": {
+      "value": "0.6",
+      "currency": "USD"
+     },
+     "tradable": true,
+     "team": {
+      "id": 9012,
+      "name": "Coventry City FC",
+      "abbreviation": "cov",
+      "league": "epl",
+      "ordering": "away",
+      "alias": "",
+      "safeName": ""
+     }
+    }
+   ]
+  },
+  {
+   "id": "2859698",
+   "slug": "atc-epl-cov-ips-2026-12-01-draw",
+   "question": "Will the Premier League match Coventry City FC vs Ipswich Town FC scheduled for Dec 1, 2026 end in a draw?",
+   "sportsMarketType": "soccer_team_full_time_winner",
+   "marketType": "drawable_outcome",
+   "active": true,
+   "closed": false,
+   "feeCoefficient": 0.11,
+   "outcomes": "[\"Yes\",\"No\"]",
+   "outcomePrices": "[\"0.2700\",\"0.2800\"]",
+   "gameStartTime": "2026-12-01T20:00:00Z",
+   "status": "MARKET_STATUS_OPEN",
+   "marketSides": [
+    {
+     "id": "5718754",
+     "identifier": "atc-epl-cov-ips-2026-12-01-draw",
+     "description": "Yes",
+     "price": "0.2700",
+     "long": true,
+     "teamId": null,
+     "quote": {
+      "value": "0.2800",
+      "currency": "USD"
+     },
+     "tradable": true
+    },
+    {
+     "id": "5718755",
+     "identifier": "atc-epl-cov-ips-2026-12-01-draw",
+     "description": "No",
+     "price": "0.2800",
+     "long": false,
+     "teamId": null,
+     "quote": {
+      "value": "0.73",
+      "currency": "USD"
+     },
+     "tradable": true
+    }
+   ]
+  },
+  {
+   "id": "2859700",
+   "slug": "atc-epl-cov-ips-2026-12-01-ips",
+   "question": "Will Ipswich Town FC win against Coventry City FC in the Premier League match scheduled for Dec 1, 2026?",
+   "sportsMarketType": "soccer_team_full_time_winner",
+   "marketType": "drawable_outcome",
+   "active": true,
+   "closed": false,
+   "feeCoefficient": 0.11,
+   "outcomes": "[\"Yes\",\"No\"]",
+   "outcomePrices": "[\"0.3200\",\"0.3300\"]",
+   "gameStartTime": "2026-12-01T20:00:00Z",
+   "status": "MARKET_STATUS_OPEN",
+   "marketSides": [
+    {
+     "id": "5718758",
+     "identifier": "atc-epl-cov-ips-2026-12-01-ips",
+     "description": "Yes",
+     "price": "0.3200",
+     "long": true,
+     "teamId": 2715,
+     "quote": {
+      "value": "0.3300",
+      "currency": "USD"
+     },
+     "tradable": true,
+     "team": {
+      "id": 2715,
+      "name": "Ipswich Town FC",
+      "abbreviation": "ips",
+      "league": "epl",
+      "ordering": "home",
+      "alias": "The Blues",
+      "safeName": "Ipswich Town"
+     }
+    },
+    {
+     "id": "5718759",
+     "identifier": "atc-epl-cov-ips-2026-12-01-ips",
+     "description": "No",
+     "price": "0.3300",
+     "long": false,
+     "teamId": 2715,
+     "quote": {
+      "value": "0.68",
+      "currency": "USD"
+     },
+     "tradable": true,
+     "team": {
+      "id": 2715,
+      "name": "Ipswich Town FC",
+      "abbreviation": "ips",
+      "league": "epl",
+      "ordering": "away",
+      "alias": "The Blues",
+      "safeName": "Ipswich Town"
+     }
+    }
+   ]
+  },
+  {
+   "id": "2860001",
+   "slug": "tsc-epl-cov-ips-2026-12-01-0pt5",
+   "question": "Will the total in COV vs IPS be more than 0.5?",
+   "sportsMarketType": "soccer_team_full_game_total",
+   "marketType": "totals",
+   "active": true,
+   "closed": false,
+   "feeCoefficient": 0.11,
+   "outcomes": "[\"Over\",\"Under\"]",
+   "outcomePrices": "[\"0.9400\",\"0.9500\"]",
+   "gameStartTime": "2026-12-01T20:00:00Z",
+   "status": "MARKET_STATUS_OPEN",
+   "marketSides": [
+    {
+     "id": "5719360",
+     "identifier": "tsc-epl-cov-ips-2026-12-01-0pt5",
+     "description": "Over",
+     "price": "0.9400",
+     "long": true,
+     "teamId": null,
+     "quote": {
+      "value": "0.9500",
+      "currency": "USD"
+     },
+     "tradable": true
+    },
+    {
+     "id": "5719361",
+     "identifier": "tsc-epl-cov-ips-2026-12-01-0pt5",
+     "description": "Under",
+     "price": "0.9500",
+     "long": false,
+     "teamId": null,
+     "quote": {
+      "value": "0.06",
+      "currency": "USD"
+     },
+     "tradable": true
+    }
+   ]
+  },
+  {
+   "id": "2860082",
+   "slug": "astatc-epl-cov-ips-2026-12-01-cor-all-gt10pt5",
+   "question": "Will COV vs IPS's corners be above 10.5 on Dec 1, 2026?",
+   "sportsMarketType": "soccer_game_total_corners",
+   "marketType": "props",
+   "active": true,
+   "closed": false,
+   "feeCoefficient": 0.11,
+   "outcomes": "[\"Yes\",\"No\"]",
+   "outcomePrices": "[\"0.3100\",\"0.3800\"]",
+   "gameStartTime": "2026-12-01T20:00:00Z",
+   "status": "MARKET_STATUS_OPEN",
+   "marketSides": [
+    {
+     "id": "5719522",
+     "identifier": "astatc-epl-cov-ips-2026-12-01-cor-all-gt10pt5",
+     "description": "Yes",
+     "price": "0.3100",
+     "long": true,
+     "teamId": null,
+     "quote": {
+      "value": "0.3800",
+      "currency": "USD"
+     },
+     "tradable": true
+    },
+    {
+     "id": "5719523",
+     "identifier": "astatc-epl-cov-ips-2026-12-01-cor-all-gt10pt5",
+     "description": "No",
+     "price": "0.3800",
+     "long": false,
+     "teamId": null,
+     "quote": {
+      "value": "0.69",
+      "currency": "USD"
+     },
+     "tradable": true
+    }
+   ]
+  },
+  {
+   "id": "2860079",
+   "slug": "astatc-epl-cov-ips-2026-12-01-cor-all-gt7pt5",
+   "question": "Will COV vs IPS's corners be above 7.5 on Dec 1, 2026?",
+   "sportsMarketType": "soccer_game_total_corners",
+   "marketType": "props",
+   "active": true,
+   "closed": false,
+   "feeCoefficient": 0.11,
+   "outcomes": "[\"Yes\",\"No\"]",
+   "outcomePrices": "[\"0.6600\",\"0.7300\"]",
+   "gameStartTime": "2026-12-01T20:00:00Z",
+   "status": "MARKET_STATUS_OPEN",
+   "marketSides": [
+    {
+     "id": "5719516",
+     "identifier": "astatc-epl-cov-ips-2026-12-01-cor-all-gt7pt5",
+     "description": "Yes",
+     "price": "0.6600",
+     "long": true,
+     "teamId": null,
+     "quote": {
+      "value": "0.7300",
+      "currency": "USD"
+     },
+     "tradable": true
+    },
+    {
+     "id": "5719517",
+     "identifier": "astatc-epl-cov-ips-2026-12-01-cor-all-gt7pt5",
+     "description": "No",
+     "price": "0.7300",
+     "long": false,
+     "teamId": null,
+     "quote": {
+      "value": "0.34",
+      "currency": "USD"
+     },
+     "tradable": true
+    }
+   ]
+  },
+  {
+   "id": "2860005",
+   "slug": "tsc-epl-cov-ips-2026-12-01-4pt5",
+   "question": "Will the total in COV vs IPS be more than 4.5?",
+   "sportsMarketType": "soccer_team_full_game_total",
+   "marketType": "totals",
+   "active": true,
+   "closed": false,
+   "feeCoefficient": 0.11,
+   "outcomes": "[\"Over\",\"Under\"]",
+   "outcomePrices": "[\"0.1700\",\"0.1900\"]",
+   "gameStartTime": "2026-12-01T20:00:00Z",
+   "status": "MARKET_STATUS_OPEN",
+   "marketSides": [
+    {
+     "id": "5719368",
+     "identifier": "tsc-epl-cov-ips-2026-12-01-4pt5",
+     "description": "Over",
+     "price": "0.1700",
+     "long": true,
+     "teamId": null,
+     "quote": {
+      "value": "0.1900",
+      "currency": "USD"
+     },
+     "tradable": true
+    },
+    {
+     "id": "5719369",
+     "identifier": "tsc-epl-cov-ips-2026-12-01-4pt5",
+     "description": "Under",
+     "price": "0.1900",
+     "long": false,
+     "teamId": null,
+     "quote": {
+      "value": "0.83",
+      "currency": "USD"
+     },
+     "tradable": true
+    }
+   ]
+  },
+  {
+   "id": "2860004",
+   "slug": "tsc-epl-cov-ips-2026-12-01-3pt5",
+   "question": "Will the total in COV vs IPS be more than 3.5?",
+   "sportsMarketType": "soccer_team_full_game_total",
+   "marketType": "totals",
+   "active": true,
+   "closed": false,
+   "feeCoefficient": 0.11,
+   "outcomes": "[\"Over\",\"Under\"]",
+   "outcomePrices": "[\"0.3400\",\"0.3600\"]",
+   "gameStartTime": "2026-12-01T20:00:00Z",
+   "status": "MARKET_STATUS_OPEN",
+   "marketSides": [
+    {
+     "id": "5719366",
+     "identifier": "tsc-epl-cov-ips-2026-12-01-3pt5",
+     "description": "Over",
+     "price": "0.3400",
+     "long": true,
+     "teamId": null,
+     "quote": {
+      "value": "0.3600",
+      "currency": "USD"
+     },
+     "tradable": true
+    },
+    {
+     "id": "5719367",
+     "identifier": "tsc-epl-cov-ips-2026-12-01-3pt5",
+     "description": "Under",
+     "price": "0.3600",
+     "long": false,
+     "teamId": null,
+     "quote": {
+      "value": "0.66",
+      "currency": "USD"
+     },
+     "tradable": true
+    }
+   ]
+  },
+  {
+   "id": "2860007",
+   "slug": "astatc-epl-cov-ips-2026-12-01-btts",
+   "question": "Will both teams score in the match between Coventry City FC and Ipswich Town FC on 2026-12-01 3:00PM ET?",
+   "sportsMarketType": "soccer_game_btts",
+   "marketType": "props",
+   "active": true,
+   "closed": false,
+   "feeCoefficient": 0.11,
+   "outcomes": "[\"Yes\",\"No\"]",
+   "outcomePrices": "[\"0.6100\",\"0.6200\"]",
+   "gameStartTime": "2026-12-01T20:00:00Z",
+   "status": "MARKET_STATUS_OPEN",
+   "marketSides": [
+    {
+     "id": "5719372",
+     "identifier": "astatc-epl-cov-ips-2026-12-01-btts",
+     "description": "Yes",
+     "price": "0.6100",
+     "long": true,
+     "teamId": null,
+     "quote": {
+      "value": "0.6200",
+      "currency": "USD"
+     },
+     "tradable": true
+    },
+    {
+     "id": "5719373",
+     "identifier": "astatc-epl-cov-ips-2026-12-01-btts",
+     "description": "No",
+     "price": "0.6200",
+     "long": false,
+     "teamId": null,
+     "quote": {
+      "value": "0.39",
+      "currency": "USD"
+     },
+     "tradable": true
+    }
+   ]
+  },
+  {
+   "id": "2860029",
+   "slug": "atc-epl-cov-ips-2026-12-01-fh-ips",
+   "question": "Will Ipswich Town FC lead Coventry City FC at halftime?",
+   "sportsMarketType": "soccer_team_first_half_winner",
+   "marketType": "props",
+   "active": true,
+   "closed": false,
+   "feeCoefficient": 0.11,
+   "outcomes": "[\"Yes\",\"No\"]",
+   "outcomePrices": "[\"0.2600\",\"0.2800\"]",
+   "gameStartTime": "2026-12-01T20:00:00Z",
+   "status": "MARKET_STATUS_OPEN",
+   "marketSides": [
+    {
+     "id": "5719416",
+     "identifier": "atc-epl-cov-ips-2026-12-01-fh-ips",
+     "description": "Yes",
+     "price": "0.2600",
+     "long": true,
+     "teamId": 2715,
+     "quote": {
+      "value": "0.2800",
+      "currency": "USD"
+     },
+     "tradable": true,
+     "team": {
+      "id": 2715,
+      "name": "Ipswich Town FC",
+      "abbreviation": "ips",
+      "league": "epl",
+      "ordering": "home",
+      "alias": "The Blues",
+      "safeName": "Ipswich Town"
+     }
+    },
+    {
+     "id": "5719417",
+     "identifier": "atc-epl-cov-ips-2026-12-01-fh-ips",
+     "description": "No",
+     "price": "0.2800",
+     "long": false,
+     "teamId": 2715,
+     "quote": {
+      "value": "0.74",
+      "currency": "USD"
+     },
+     "tradable": true,
+     "team": {
+      "id": 2715,
+      "name": "Ipswich Town FC",
+      "abbreviation": "ips",
+      "league": "epl",
+      "ordering": "away",
+      "alias": "The Blues",
+      "safeName": "Ipswich Town"
+     }
+    }
+   ]
+  },
+  {
+   "id": "2860083",
+   "slug": "astatc-epl-cov-ips-2026-12-01-cor-all-gt11pt5",
+   "question": "Will COV vs IPS's corners be above 11.5 on Dec 1, 2026?",
+   "sportsMarketType": "soccer_game_total_corners",
+   "marketType": "props",
+   "active": true,
+   "closed": false,
+   "feeCoefficient": 0.11,
+   "outcomes": "[\"Yes\",\"No\"]",
+   "outcomePrices": "[\"0.2200\",\"0.3100\"]",
+   "gameStartTime": "2026-12-01T20:00:00Z",
+   "status": "MARKET_STATUS_OPEN",
+   "marketSides": [
+    {
+     "id": "5719524",
+     "identifier": "astatc-epl-cov-ips-2026-12-01-cor-all-gt11pt5",
+     "description": "Yes",
+     "price": "0.2200",
+     "long": true,
+     "teamId": null,
+     "quote": {
+      "value": "0.3100",
+      "currency": "USD"
+     },
+     "tradable": true
+    },
+    {
+     "id": "5719525",
+     "identifier": "astatc-epl-cov-ips-2026-12-01-cor-all-gt11pt5",
+     "description": "No",
+     "price": "0.3100",
+     "long": false,
+     "teamId": null,
+     "quote": {
+      "value": "0.78",
+      "currency": "USD"
+     },
+     "tradable": true
+    }
+   ]
+  },
+  {
+   "id": "2860084",
+   "slug": "astatc-epl-cov-ips-2026-12-01-cor-all-gt12pt5",
+   "question": "Will COV vs IPS's corners be above 12.5 on Dec 1, 2026?",
+   "sportsMarketType": "soccer_game_total_corners",
+   "marketType": "props",
+   "active": true,
+   "closed": false,
+   "feeCoefficient": 0.11,
+   "outcomes": "[\"Yes\",\"No\"]",
+   "outcomePrices": "[\"0.1400\",\"0.1900\"]",
+   "gameStartTime": "2026-12-01T20:00:00Z",
+   "status": "MARKET_STATUS_OPEN",
+   "marketSides": [
+    {
+     "id": "5719526",
+     "identifier": "astatc-epl-cov-ips-2026-12-01-cor-all-gt12pt5",
+     "description": "Yes",
+     "price": "0.1400",
+     "long": true,
+     "teamId": null,
+     "quote": {
+      "value": "0.1900",
+      "currency": "USD"
+     },
+     "tradable": true
+    },
+    {
+     "id": "5719527",
+     "identifier": "astatc-epl-cov-ips-2026-12-01-cor-all-gt12pt5",
+     "description": "No",
+     "price": "0.1900",
+     "long": false,
+     "teamId": null,
+     "quote": {
+      "value": "0.86",
+      "currency": "USD"
+     },
+     "tradable": true
+    }
+   ]
+  },
+  {
+   "id": "2860078",
+   "slug": "astatc-epl-cov-ips-2026-12-01-cor-all-gt6pt5",
+   "question": "Will COV vs IPS's corners be above 6.5 on Dec 1, 2026?",
+   "sportsMarketType": "soccer_game_total_corners",
+   "marketType": "props",
+   "active": true,
+   "closed": false,
+   "feeCoefficient": 0.11,
+   "outcomes": "[\"Yes\",\"No\"]",
+   "outcomePrices": "[\"0.7900\",\"0.8500\"]",
+   "gameStartTime": "2026-12-01T20:00:00Z",
+   "status": "MARKET_STATUS_OPEN",
+   "marketSides": [
+    {
+     "id": "5719514",
+     "identifier": "astatc-epl-cov-ips-2026-12-01-cor-all-gt6pt5",
+     "description": "Yes",
+     "price": "0.7900",
+     "long": true,
+     "teamId": null,
+     "quote": {
+      "value": "0.8500",
+      "currency": "USD"
+     },
+     "tradable": true
+    },
+    {
+     "id": "5719515",
+     "identifier": "astatc-epl-cov-ips-2026-12-01-cor-all-gt6pt5",
+     "description": "No",
+     "price": "0.8500",
+     "long": false,
+     "teamId": null,
+     "quote": {
+      "value": "0.21",
+      "currency": "USD"
+     },
+     "tradable": true
+    }
+   ]
+  },
+  {
+   "id": "2860080",
+   "slug": "astatc-epl-cov-ips-2026-12-01-cor-all-gt8pt5",
+   "question": "Will COV vs IPS's corners be above 8.5 on Dec 1, 2026?",
+   "sportsMarketType": "soccer_game_total_corners",
+   "marketType": "props",
+   "active": true,
+   "closed": false,
+   "feeCoefficient": 0.11,
+   "outcomes": "[\"Yes\",\"No\"]",
+   "outcomePrices": "[\"0.5500\",\"0.5900\"]",
+   "gameStartTime": "2026-12-01T20:00:00Z",
+   "status": "MARKET_STATUS_OPEN",
+   "marketSides": [
+    {
+     "id": "5719518",
+     "identifier": "astatc-epl-cov-ips-2026-12-01-cor-all-gt8pt5",
+     "description": "Yes",
+     "price": "0.5500",
+     "long": true,
+     "teamId": null,
+     "quote": {
+      "value": "0.5900",
+      "currency": "USD"
+     },
+     "tradable": true
+    },
+    {
+     "id": "5719519",
+     "identifier": "astatc-epl-cov-ips-2026-12-01-cor-all-gt8pt5",
+     "description": "No",
+     "price": "0.5900",
+     "long": false,
+     "teamId": null,
+     "quote": {
+      "value": "0.45",
+      "currency": "USD"
+     },
+     "tradable": true
+    }
+   ]
+  },
+  {
+   "id": "2860081",
+   "slug": "astatc-epl-cov-ips-2026-12-01-cor-all-gt9pt5",
+   "question": "Will COV vs IPS's corners be above 9.5 on Dec 1, 2026?",
+   "sportsMarketType": "soccer_game_total_corners",
+   "marketType": "props",
+   "active": true,
+   "closed": false,
+   "feeCoefficient": 0.11,
+   "outcomes": "[\"Yes\",\"No\"]",
+   "outcomePrices": "[\"0.4300\",\"0.4700\"]",
+   "gameStartTime": "2026-12-01T20:00:00Z",
+   "status": "MARKET_STATUS_OPEN",
+   "marketSides": [
+    {
+     "id": "5719520",
+     "identifier": "astatc-epl-cov-ips-2026-12-01-cor-all-gt9pt5",
+     "description": "Yes",
+     "price": "0.4300",
+     "long": true,
+     "teamId": null,
+     "quote": {
+      "value": "0.4700",
+      "currency": "USD"
+     },
+     "tradable": true
+    },
+    {
+     "id": "5719521",
+     "identifier": "astatc-epl-cov-ips-2026-12-01-cor-all-gt9pt5",
+     "description": "No",
+     "price": "0.4700",
+     "long": false,
+     "teamId": null,
+     "quote": {
+      "value": "0.57",
+      "currency": "USD"
+     },
+     "tradable": true
+    }
+   ]
+  },
+  {
+   "id": "2860027",
+   "slug": "atc-epl-cov-ips-2026-12-01-fh-cov",
+   "question": "Will Coventry City FC lead Ipswich Town FC at halftime?",
+   "sportsMarketType": "soccer_team_first_half_winner",
+   "marketType": "props",
+   "active": true,
+   "closed": false,
+   "feeCoefficient": 0.11,
+   "outcomes": "[\"Yes\",\"No\"]",
+   "outcomePrices": "[\"0.3200\",\"0.3300\"]",
+   "gameStartTime": "2026-12-01T20:00:00Z",
+   "status": "MARKET_STATUS_OPEN",
+   "marketSides": [
+    {
+     "id": "5719412",
+     "identifier": "atc-epl-cov-ips-2026-12-01-fh-cov",
+     "description": "Yes",
+     "price": "0.3200",
+     "long": true,
+     "teamId": 9012,
+     "quote": {
+      "value": "0.3300",
+      "currency": "USD"
+     },
+     "tradable": true,
+     "team": {
+      "id": 9012,
+      "name": "Coventry City FC",
+      "abbreviation": "cov",
+      "league": "epl",
+      "ordering": "home",
+      "alias": "",
+      "safeName": ""
+     }
+    },
+    {
+     "id": "5719413",
+     "identifier": "atc-epl-cov-ips-2026-12-01-fh-cov",
+     "description": "No",
+     "price": "0.3300",
+     "long": false,
+     "teamId": 9012,
+     "quote": {
+      "value": "0.68",
+      "currency": "USD"
+     },
+     "tradable": true,
+     "team": {
+      "id": 9012,
+      "name": "Coventry City FC",
+      "abbreviation": "cov",
+      "league": "epl",
+      "ordering": "away",
+      "alias": "",
+      "safeName": ""
+     }
+    }
+   ]
+  },
+  {
+   "id": "2860028",
+   "slug": "atc-epl-cov-ips-2026-12-01-fh-draw",
+   "question": "Will COV vs IPS be tied at halftime?",
+   "sportsMarketType": "soccer_team_first_half_winner",
+   "marketType": "props",
+   "active": true,
+   "closed": false,
+   "feeCoefficient": 0.11,
+   "outcomes": "[\"Yes\",\"No\"]",
+   "outcomePrices": "[\"0.4000\",\"0.4100\"]",
+   "gameStartTime": "2026-12-01T20:00:00Z",
+   "status": "MARKET_STATUS_OPEN",
+   "marketSides": [
+    {
+     "id": "5719414",
+     "identifier": "atc-epl-cov-ips-2026-12-01-fh-draw",
+     "description": "Yes",
+     "price": "0.4000",
+     "long": true,
+     "teamId": null,
+     "quote": {
+      "value": "0.4100",
+      "currency": "USD"
+     },
+     "tradable": true
+    },
+    {
+     "id": "5719415",
+     "identifier": "atc-epl-cov-ips-2026-12-01-fh-draw",
+     "description": "No",
+     "price": "0.4100",
+     "long": false,
+     "teamId": null,
+     "quote": {
+      "value": "0.6",
+      "currency": "USD"
+     },
+     "tradable": true
+    }
+   ]
+  },
+  {
+   "id": "2860002",
+   "slug": "tsc-epl-cov-ips-2026-12-01-1pt5",
+   "question": "Will the total in COV vs IPS be more than 1.5?",
+   "sportsMarketType": "soccer_team_full_game_total",
+   "marketType": "totals",
+   "active": true,
+   "closed": false,
+   "feeCoefficient": 0.11,
+   "outcomes": "[\"Over\",\"Under\"]",
+   "outcomePrices": "[\"0.8000\",\"0.8100\"]",
+   "gameStartTime": "2026-12-01T20:00:00Z",
+   "status": "MARKET_STATUS_OPEN",
+   "marketSides": [
+    {
+     "id": "5719362",
+     "identifier": "tsc-epl-cov-ips-2026-12-01-1pt5",
+     "description": "Over",
+     "price": "0.8000",
+     "long": true,
+     "teamId": null,
+     "quote": {
+      "value": "0.8100",
+      "currency": "USD"
+     },
+     "tradable": true
+    },
+    {
+     "id": "5719363",
+     "identifier": "tsc-epl-cov-ips-2026-12-01-1pt5",
+     "description": "Under",
+     "price": "0.8100",
+     "long": false,
+     "teamId": null,
+     "quote": {
+      "value": "0.2",
+      "currency": "USD"
+     },
+     "tradable": true
+    }
+   ]
+  },
+  {
+   "id": "2860006",
+   "slug": "tsc-epl-cov-ips-2026-12-01-5pt5",
+   "question": "Will the total in COV vs IPS be more than 5.5?",
+   "sportsMarketType": "soccer_team_full_game_total",
+   "marketType": "totals",
+   "active": true,
+   "closed": false,
+   "feeCoefficient": 0.11,
+   "outcomes": "[\"Over\",\"Under\"]",
+   "outcomePrices": "[\"0.0700\",\"0.0800\"]",
+   "gameStartTime": "2026-12-01T20:00:00Z",
+   "status": "MARKET_STATUS_OPEN",
+   "marketSides": [
+    {
+     "id": "5719370",
+     "identifier": "tsc-epl-cov-ips-2026-12-01-5pt5",
+     "description": "Over",
+     "price": "0.0700",
+     "long": true,
+     "teamId": null,
+     "quote": {
+      "value": "0.0800",
+      "currency": "USD"
+     },
+     "tradable": true
+    },
+    {
+     "id": "5719371",
+     "identifier": "tsc-epl-cov-ips-2026-12-01-5pt5",
+     "description": "Under",
+     "price": "0.0800",
+     "long": false,
+     "teamId": null,
+     "quote": {
+      "value": "0.93",
+      "currency": "USD"
+     },
+     "tradable": true
+    }
+   ]
+  },
+  {
+   "id": "2860003",
+   "slug": "tsc-epl-cov-ips-2026-12-01-2pt5",
+   "question": "Will the total in COV vs IPS be more than 2.5?",
+   "sportsMarketType": "soccer_team_full_game_total",
+   "marketType": "totals",
+   "active": true,
+   "closed": false,
+   "feeCoefficient": 0.11,
+   "outcomes": "[\"Over\",\"Under\"]",
+   "outcomePrices": "[\"0.5700\",\"0.5800\"]",
+   "gameStartTime": "2026-12-01T20:00:00Z",
+   "status": "MARKET_STATUS_OPEN",
+   "marketSides": [
+    {
+     "id": "5719364",
+     "identifier": "tsc-epl-cov-ips-2026-12-01-2pt5",
+     "description": "Over",
+     "price": "0.5700",
+     "long": true,
+     "teamId": null,
+     "quote": {
+      "value": "0.5800",
+      "currency": "USD"
+     },
+     "tradable": true
+    },
+    {
+     "id": "5719365",
+     "identifier": "tsc-epl-cov-ips-2026-12-01-2pt5",
+     "description": "Under",
+     "price": "0.5800",
+     "long": false,
+     "teamId": null,
+     "quote": {
+      "value": "0.43",
+      "currency": "USD"
+     },
+     "tradable": true
+    }
+   ]
+  }
+ ]
+}

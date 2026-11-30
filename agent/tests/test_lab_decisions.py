@@ -15,7 +15,7 @@ from datetime import datetime, timedelta, timezone
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import lab_strategy_runner as lr  # noqa: E402
-from tests.test_lab_strategy_runner import _event, _view  # noqa: E402
+from tests.test_lab_strategy_runner import A, D, T, _event, _view  # noqa: E402
 
 NOW = datetime(2026, 9, 12, 13, 30, tzinfo=timezone.utc)   # 30 min before _view()'s kick-off
 
@@ -51,13 +51,14 @@ def test_would_buy_names_the_leg_a_failed_condition_kept_it_from():
     # Backing the home underdog: Arsenal is the favourite, so pick() refuses ...
     spec = {"market": "1x2", "side": "home", "fav_status": "underdog"}
     assert lr.pick(spec, ev)[0] is None
-    # ... and the log still knows it was Arsenal's token at 0.55.
+    # ... and the log still knows it was Arsenal's market at 0.55.
     leg, label = lr.would_buy(spec, ev)
-    assert leg["token_id"] == "a1" and leg["mid"] == 0.55
+    assert leg["slug"] == A and leg["mid"] == 0.55
     assert label == "Arsenal to win — Arsenal vs. Chelsea"
-    assert lr.would_buy({"market": "ou25", "side": "under"}, ev)[0]["token_id"] == "u"
-    assert lr.would_buy({"market": "1x2", "side": "draw"}, ev)[0]["token_id"] == "d1"
-    # No confirmed sides: no team, so no token, never a guess.
+    under = lr.would_buy({"market": "ou25", "side": "under"}, ev)[0]
+    assert (under["slug"], under["side"]) == (T, "short")
+    assert lr.would_buy({"market": "1x2", "side": "draw"}, ev)[0]["slug"] == D
+    # No confirmed sides: no team, so no market, never a guess.
     assert lr.would_buy({"market": "1x2", "side": "home"}, _view()) == (None, "")
 
 
@@ -70,7 +71,8 @@ def test_a_row_carries_the_price_the_book_and_the_form_it_was_decided_on():
     r = lr.decision_row(7, {"side": "draw"}, ev, "book", "spread 0.07 > 0.05", NOW,
                         leg, "Draw — x", book, forms)
     assert r["event_title"] == "Arsenal vs. Chelsea"          # one fixture, one row
-    assert r["leg_side"] == "draw" and r["token_id"] == "d1" and r["condition_id"] == "0xd"
+    assert r["leg_side"] == "draw" and (r["market_slug"], r["side"]) == (D, "long")
+    assert r["venue"] == "polymarket_us"
     assert r["minutes_to_ko"] == 30.0
     assert (r["gamma_mid"], r["bid"], r["ask"], r["ask_depth_usd"]) == (0.25, 0.24, 0.31, 80.0)
     assert r["form"]["home"]["form_pts5"] == 10 and r["form"]["away"] is None
@@ -130,7 +132,7 @@ def test_the_upsert_never_overwrites_a_row_that_entered(monkeypatch):
                             ev.markets["win"]["Arsenal"], "x", forms=(lr.TeamForm(form_pts5=4), None))]
     assert lr.write_decisions(_Conn(), rows) == 1
     assert sent["sql"].endswith("WHERE lab_decisions.stage <> 'entered'")
-    assert "ON CONFLICT (strategy_id, variant_id, event_title, kickoff, leg_side)" in sent["sql"]
+    assert "ON CONFLICT (strategy_id, variant_id, venue, event_title, kickoff, leg_side)" in sent["sql"]
     row = dict(zip(lr.DECISION_COLS, sent["values"][0]))
     assert json.loads(row["form"])["home"]["form_pts5"] == 4
     assert "%s::jsonb" in sent["template"]
@@ -175,8 +177,7 @@ def test_results_reach_skipped_rows_reusing_what_settle_already_fetched(monkeypa
 # ── one cycle, end to end ────────────────────────────────────────────────────
 
 def test_a_cycle_logs_the_skips_and_the_entry_and_trades_exactly_as_before(monkeypatch):
-    raw = dict(_event(), tags=[{"label": "EPL", "slug": "epl"}],
-               startTime="2026-09-12T14:00:00Z")
+    raw = dict(_event(), startTime="2026-09-12T14:00:00Z")
     strategies = [
         {"id": 1, "name": "home dogs", "theory": None,
          "spec": {"market": "1x2", "side": "home", "fav_status": "underdog"}},   # rule skip
@@ -187,8 +188,8 @@ def test_a_cycle_logs_the_skips_and_the_entry_and_trades_exactly_as_before(monke
         {"id": 4, "name": "serie a", "theory": None,
          "spec": {"market": "1x2", "side": "draw", "leagues": ["ITA-SA"]}},      # not its league
     ]
-    books = {"d1": {"best_bid": 0.24, "best_ask": 0.25, "ask_depth_usd": 500.0},
-             "o": {"best_bid": 0.51, "best_ask": 0.52, "ask_depth_usd": 900.0}}
+    books = {(D, "long"): {"best_bid": 0.24, "best_ask": 0.25, "ask_depth_usd": 500.0},
+             (T, "long"): {"best_bid": 0.51, "best_ask": 0.52, "ask_depth_usd": 900.0}}
     written, logged = [], []
     monkeypatch.setattr(lr, "datetime", type("D", (datetime,), {"now": staticmethod(lambda tz=None: NOW)}))
     monkeypatch.setattr(lr, "_conn", lambda: object())
@@ -198,18 +199,18 @@ def test_a_cycle_logs_the_skips_and_the_entry_and_trades_exactly_as_before(monke
     monkeypatch.setattr(lr, "espn_around", lambda code, ko, cache: [])
     monkeypatch.setattr(lr, "orientation", lambda h, a, fx: ("same", None))
     monkeypatch.setattr(lr, "already_in", lambda conn, sid, cids: False)
-    monkeypatch.setattr(lr, "_fetch_book", lambda leg: books[leg["token_id"]])
+    monkeypatch.setattr(lr, "fetch_book", lambda leg: books[(leg["slug"], leg["side"])])
     monkeypatch.setattr(lr, "write_trade", lambda conn, s, ev, leg, label, book: written.append(
-        (s["id"], leg["token_id"])) or 99)
+        (s["id"], leg["slug"], leg["side"])) or 99)
     monkeypatch.setattr(lr, "write_decisions", lambda conn, rows: logged.extend(rows) or len(rows))
 
     assert lr.run_once() == 1
-    assert written == [(3, "o")]
+    assert written == [(3, T, "long")]
     by = {r["strategy_id"]: r for r in logged}
     assert set(by) == {1, 2, 3}
-    assert (by[1]["stage"], by[1]["reason"], by[1]["token_id"]) == ("rule", "favourite filter", "a1")
+    assert (by[1]["stage"], by[1]["reason"], by[1]["market_slug"]) == ("rule", "favourite filter", A)
     assert by[2]["stage"] == "book" and by[2]["reason"] == "odds 4.00 > 3.0" and by[2]["ask"] == 0.25
-    assert (by[3]["stage"], by[3]["paper_trade_id"], by[3]["token_id"]) == ("entered", 99, "o")
+    assert (by[3]["stage"], by[3]["paper_trade_id"], by[3]["market_slug"]) == ("entered", 99, T)
 
 
 def test_a_dry_run_writes_no_log(monkeypatch):

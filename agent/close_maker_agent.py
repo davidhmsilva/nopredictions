@@ -67,9 +67,10 @@ import close_model as cm                                           # noqa: E402
 import db_txn                                                      # noqa: E402
 from espn_stats import EspnFixture                                 # noqa: E402
 from fixture_match import MIN_SIDE_SCORE, team_score               # noqa: E402
-from lab_strategy_runner import (_leg_for, competition_code,      # noqa: E402
-                                 is_full_match_event, kickoff_of, orientation,
-                                 parse_markets, teams_from_title)
+from lab_strategy_runner import _leg_for, orientation             # noqa: E402
+# polymarket.com's board, as the Lab runner read it before it moved to Polymarket US.
+from pm_com_board import (competition_code, is_full_match_event,  # noqa: E402
+                          kickoff_of, parse_markets, teams_from_title)
 
 log = logging.getLogger("close_maker")
 

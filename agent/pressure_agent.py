@@ -84,6 +84,7 @@ from late_goals_observer import (                                   # noqa: E402
 )
 import af_budget
 import db_txn
+import pm_us                                                       # noqa: E402
 import venues                                                     # noqa: E402
 from live_tracker import (                                          # noqa: E402
     DAILY_EXHAUSTED,
@@ -1654,8 +1655,11 @@ def run(once: bool, dry_run: bool, interval: int) -> None:
     ht_state = ht.HTState()
     fav_state = fav.FavState()
     swing_state = swing.SwingState()
-    lab_live_state = swing.SwingState()
+    # Users' live Lab rules trade Polymarket US (db/092); the operator's arms
+    # above keep reading polymarket.com. Two boards, one api-football poll.
+    lab_live_state = lab_live.UsKickoff()
     pm_fixtures: list[dict] = []
+    us_fixtures: list[dict] = []
     last_markets = 0.0
     dead_polls = 0
 
@@ -1678,11 +1682,17 @@ def run(once: bool, dry_run: bool, interval: int) -> None:
 
         if t0 - last_markets > REFRESH_MARKETS_S or not pm_fixtures:
             pm_fixtures = _fetch_events()
+            fresh_us = pm_us.fixtures_for_live()
+            if fresh_us is not None:            # a gateway that did not answer keeps the last board
+                us_fixtures = fresh_us
             last_markets = t0
             _pm_universe_refreshed()
-            log.info(f"PM universe -> {len(pm_fixtures)} football fixtures")
+            log.info(f"PM universe -> {len(pm_fixtures)} football fixtures, "
+                     f"Polymarket US -> {len(us_fixtures)}")
 
-        signals = tracker.poll(priority=_enrich_priority(tracker, pm_fixtures))
+        # A fixture only Polymarket US lists can still be traded by a user's live
+        # rule, so it counts as listed when the stats budget is shared out.
+        signals = tracker.poll(priority=_enrich_priority(tracker, pm_fixtures + us_fixtures))
 
         # On 2026-08-25 at 05:39 this process lost the ability to open a socket
         # — every request raised PermissionError(1, 'Operation not permitted'),
@@ -1780,7 +1790,7 @@ def run(once: bool, dry_run: bool, interval: int) -> None:
         lab_counts = {}
         if conn is not None and not db_dropped:
             try:
-                lab_counts = lab_live.cycle(conn, signals, pm_fixtures, lab_live_state, dry_run=dry_run)
+                lab_counts = lab_live.cycle(conn, signals, us_fixtures, lab_live_state, dry_run=dry_run)
             except _DB_DROPPED as exc:
                 log.warning(f"db dropped mid-write [LAB] ({exc.__class__.__name__})")
                 db_dropped = True

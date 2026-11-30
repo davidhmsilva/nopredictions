@@ -31,6 +31,7 @@ export function PublicAgent({ id, initial }: { id: number; initial: AgentDetail 
                 detail: {
                   agent: d.agent,
                   trades: d.trades,
+                  venues: d.venues ?? [],
                   curve: d.curve,
                   orders: d.orders ?? [],
                   positions: d.positions ?? [],

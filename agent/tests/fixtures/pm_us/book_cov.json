@@ -1,0 +1,141 @@
+{
+ "marketData": {
+  "marketSlug": "atc-epl-cov-ips-2026-12-01-cov",
+  "bids": [
+   {
+    "px": {
+     "value": "0.4000",
+     "currency": "USD"
+    },
+    "qty": "11280.0600"
+   },
+   {
+    "px": {
+     "value": "0.3900",
+     "currency": "USD"
+    },
+    "qty": "11855.1300"
+   },
+   {
+    "px": {
+     "value": "0.3800",
+     "currency": "USD"
+    },
+    "qty": "6017.0000"
+   },
+   {
+    "px": {
+     "value": "0.3700",
+     "currency": "USD"
+    },
+    "qty": "9264.0000"
+   },
+   {
+    "px": {
+     "value": "0.3600",
+     "currency": "USD"
+    },
+    "qty": "4632.0000"
+   },
+   {
+    "px": {
+     "value": "0.3500",
+     "currency": "USD"
+    },
+    "qty": "4732.0000"
+   }
+  ],
+  "offers": [
+   {
+    "px": {
+     "value": "0.4100",
+     "currency": "USD"
+    },
+    "qty": "16005.1300"
+   },
+   {
+    "px": {
+     "value": "0.4200",
+     "currency": "USD"
+    },
+    "qty": "29711.3700"
+   },
+   {
+    "px": {
+     "value": "0.4300",
+     "currency": "USD"
+    },
+    "qty": "8177.0000"
+   },
+   {
+    "px": {
+     "value": "0.4400",
+     "currency": "USD"
+    },
+    "qty": "8979.0000"
+   },
+   {
+    "px": {
+     "value": "0.4500",
+     "currency": "USD"
+    },
+    "qty": "4610.0000"
+   },
+   {
+    "px": {
+     "value": "0.4600",
+     "currency": "USD"
+    },
+    "qty": "155.0000"
+   }
+  ],
+  "state": "MARKET_STATE_OPEN",
+  "stats": {
+   "openPx": {
+    "value": "0.4300",
+    "currency": "USD"
+   },
+   "lowPx": {
+    "value": "0.4000",
+    "currency": "USD"
+   },
+   "highPx": {
+    "value": "0.4300",
+    "currency": "USD"
+   },
+   "lastTradePx": {
+    "value": "0.4100",
+    "currency": "USD"
+   },
+   "sharesTraded": "1710.0900",
+   "notionalTraded": {
+    "value": "721.6057",
+    "currency": "USD"
+   },
+   "lastTradeQty": "11.6200",
+   "openInterest": "1195.6500",
+   "openSetTime": "2026-11-28T18:06:05.624441117Z",
+   "highSetTime": "2026-11-28T18:06:05.624441117Z",
+   "lowSetTime": "2026-11-30T01:23:33.217711551Z",
+   "lastTradeSetTime": "2026-11-30T20:44:21.373367526Z",
+   "openInterestSetTime": "2026-11-30T20:44:21.414818874Z",
+   "notionalSetTime": "2026-11-30T20:44:21.373367526Z",
+   "currentPx": {
+    "value": "0.4050",
+    "currency": "USD"
+   },
+   "lastPriceSample": {
+    "longPx": {
+     "value": "0.4100",
+     "currency": "USD"
+    },
+    "shortPx": {
+     "value": "0.59",
+     "currency": "USD"
+    },
+    "ts": "2026-11-30T20:51:24.699607421Z"
+   }
+  },
+  "transactTime": "2026-11-30T20:51:24.699607421Z"
+ }
+}

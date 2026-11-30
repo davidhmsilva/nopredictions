@@ -57,7 +57,7 @@ export function StrategyCard({
             <Conditions lines={r.entry} none="Any live match" />
           </Row>
           <Row k="Gets out">{r.exit}</Row>
-          <Row k="How">One paper bet of 1 unit per match, at Polymarket&apos;s price, from the moment it runs.</Row>
+          <Row k="How">One paper bet of 1 unit per match, at Polymarket US&apos;s price plus its trading fee, from the moment it runs.</Row>
         </dl>
       </section>
     )

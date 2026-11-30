@@ -69,7 +69,7 @@ export async function POST(request: Request) {
     spec,
     caveats: [
       ...parsed.caveats,
-      'A live rule has no historical replay here: its record starts when you switch it on. Paper only, 1 unit per match, at the Polymarket ask — the sale after a goal is at the bid, and the taker fee is paid on both.',
+      'A live rule has no historical replay here: its record starts when you switch it on. Paper only, 1 unit per match, at the Polymarket US ask — the sale after a goal is at the bid, and the taker fee is paid on both.',
       'Pressure comes from api-football match statistics; where a league publishes none, that match cannot fire a pressure condition.',
     ],
     entitlement: use,

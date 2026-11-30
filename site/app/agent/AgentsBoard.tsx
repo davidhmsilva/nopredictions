@@ -123,7 +123,7 @@ export function AgentsBoard({ agents, limits }: { agents: AgentSummary[]; limits
           <p className="sc-eyebrow">MY AGENTS · Paper trading</p>
           <h1 className="sc-h1">Your agents</h1>
           <p className="sc-h1-sub">
-            Each one places practice bets on today&apos;s Polymarket games at the real price —
+            Each one places practice bets on today&apos;s Polymarket US games at the real price —
             logged before kick-off and settled on the result. Run them, pause them, rename them,
             and publish the ones worth copying to the Marketplace.
           </p>

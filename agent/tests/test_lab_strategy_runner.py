@@ -19,25 +19,42 @@ import lab_strategy_runner as lr  # noqa: E402
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
-def _tag(label, slug):
-    return {"label": label, "slug": slug}
+# Polymarket US slugs for Arsenal v Chelsea (the shape recorded in
+# tests/fixtures/pm_us/, 2026-11-30).
+A = "atc-epl-ars-che-2026-09-12-ars"
+C = "atc-epl-ars-che-2026-09-12-che"
+D = "atc-epl-ars-che-2026-09-12-draw"
+T = "tsc-epl-ars-che-2026-09-12-2pt5"
 
 
-def _mkt(kind, q, outcomes, tokens, prices, cid):
-    return {"sportsMarketType": kind, "question": q, "outcomes": json.dumps(outcomes),
-            "clobTokenIds": json.dumps(tokens), "outcomePrices": json.dumps(prices),
-            "conditionId": cid, "active": True}
+def _sides(yes, no, bid, ask, team=None):
+    long = {"description": yes, "long": True, "price": f"{bid:.4f}", "quote": {"value": f"{ask:.4f}"}}
+    short = {"description": no, "long": False, "price": f"{ask:.4f}", "quote": {"value": f"{1 - bid:.4f}"}}
+    if team:
+        long["team"] = short["team"] = {"name": team}
+    # The short side listed FIRST: the side has to come from `long`, not the position.
+    return [short, long]
+
+
+def _mkt(kind, slug, q, sides):
+    return {"sportsMarketType": kind, "slug": slug, "question": q, "marketSides": sides,
+            "active": True, "closed": False}
 
 
 def _event():
-    return {"title": "Arsenal vs. Chelsea", "markets": [
-        _mkt("moneyline", "Will Arsenal win on 2026-09-12?", ["Yes", "No"], ["a1", "a2"], ["0.55", "0.45"], "0xa"),
-        _mkt("moneyline", "Will Chelsea win on 2026-09-12?", ["Yes", "No"], ["c1", "c2"], ["0.20", "0.80"], "0xc"),
-        _mkt("moneyline", "Will Arsenal vs. Chelsea end in a draw?", ["Yes", "No"], ["d1", "d2"], ["0.25", "0.75"], "0xd"),
-        # Under listed FIRST: the side has to come from the label, not the position.
-        _mkt("totals", "Arsenal vs. Chelsea: O/U 2.5", ["Under", "Over"], ["u", "o"], ["0.48", "0.52"], "0xt"),
-        # Matches an "O/U 2.5" pattern perfectly and is not a goals market at all.
-        _mkt("total_corners", "Arsenal vs. Chelsea: O/U 2.5 Corners", ["Over", "Under"], ["x", "y"], ["0.5", "0.5"], "0xz"),
+    W = "soccer_team_full_time_winner"
+    return {"title": "Arsenal vs. Chelsea", "seriesSlug": "epl-2025", "markets": [
+        _mkt(W, A, "Will Arsenal win against Chelsea?", _sides("Yes", "No", 0.54, 0.56, "Arsenal")),
+        _mkt(W, C, "Will Chelsea win against Arsenal?", _sides("Yes", "No", 0.19, 0.21, "Chelsea")),
+        _mkt(W, D, "Will Arsenal vs Chelsea end in a draw?", _sides("Yes", "No", 0.24, 0.26)),
+        _mkt("soccer_team_full_game_total", T, "Will the total in ARS vs CHE be more than 2.5?",
+             _sides("Over", "Under", 0.51, 0.53)),
+        # Same prefix and shape as the full-time draw, and a different bet.
+        _mkt("soccer_team_first_half_winner", "atc-epl-ars-che-2026-09-12-fh-draw",
+             "Will the first half end in a draw?", _sides("Yes", "No", 0.40, 0.42)),
+        # A 2.5 line that is not goals at all.
+        _mkt("soccer_game_total_corners", "astatc-epl-ars-che-2026-09-12-cor-all-gt2pt5",
+             "More than 2.5 corners?", _sides("Yes", "No", 0.97, 0.98)),
     ]}
 
 
@@ -49,27 +66,19 @@ def _view(home=None, away=None, code="ENG-PR"):
 
 # ── competition ──────────────────────────────────────────────────────────────
 
-def test_competition_is_read_from_tags_and_ambiguity_fails_closed():
-    assert lr.competition_code({"tags": [_tag("Soccer", "soccer"), _tag("EPL", "epl")]}) == "ENG-PR"
-    assert lr.competition_code({"tags": [_tag("sea", "sea")]}) == "ITA-SA"
-    # Real labels that share words with a mapped league, and are not it.
-    assert lr.competition_code({"tags": [_tag("Premier League (Kazakhstan)", "kaz1")]}) is None
-    assert lr.competition_code({"tags": [_tag("Brazil Sèrie B", "brazil-serie-b")]}) is None
-    assert lr.competition_code({"tags": [_tag("Japan J2 League", "jpn2")]}) is None
-    assert lr.competition_code({"tags": [_tag("Liga de Expansión MX", "mex2")]}) is None
-    assert lr.competition_code({"tags": [_tag("Primera Nacional", "argpn")]}) is None
-    assert lr.competition_code({"tags": [_tag("Superettan", "swe2")]}) is None
-    assert lr.competition_code({"tags": [_tag("OBOS-ligaen", "nor2")]}) is None
-    assert lr.competition_code({"tags": [_tag("China FA Cup", "china-fa-cup")]}) is None
-    # The same word in two countries, and tags as Polymarket writes them today.
-    assert lr.competition_code({"tags": [_tag("Austria Bundesliga", "austria-bundesliga")]}) == "AUT-BL"
-    assert lr.competition_code({"tags": [_tag("Bundesliga", "bundesliga")]}) == "GER-BL1"
-    assert lr.competition_code({"tags": [_tag("Russian Premier League", "rus")]}) == "RUS-PL"
-    assert lr.competition_code({"tags": [_tag("Argentina Primera División", "arg")]}) == "ARG-PD"
-    assert lr.competition_code({"tags": [_tag("Brazil Serie A", "brazil-serie-a")]}) == "BRA-SA"
-    assert lr.competition_code({"tags": [_tag("Chinese Super League", "chinese-super-league")]}) == "CHN-CSL"
-    # Two leagues on one event is ambiguity, not a choice.
-    assert lr.competition_code({"tags": [_tag("EPL", "epl"), _tag("La Liga", "laliga")]}) is None
+def test_competition_is_the_series_slug_and_nothing_is_guessed():
+    assert lr.competition_code({"seriesSlug": "epl-2025"}) == "ENG-PR"
+    assert lr.competition_code({"seriesSlug": "sea-2025"}) == "ITA-SA"
+    assert lr.competition_code({"seriesSlug": "srb"}) == "ITA-SB"
+    assert lr.competition_code({"seriesSlug": "atbl"}) == "AUT-BL"
+    assert lr.competition_code({"seriesSlug": "bun-2025"}) == "GER-BL1"
+    # Leagues Polymarket US lists and the Lab does not hold.
+    assert lr.competition_code({"seriesSlug": "sercb"}) is None
+    assert lr.competition_code({"seriesSlug": "arg2"}) is None
+    assert lr.competition_code({"seriesSlug": "slr"}) is None       # Romania's SuperLiga
+    assert lr.competition_code({"seriesSlug": "ucl-2025"}) is None
+    # The runner tags each event it fetched with its league once.
+    assert lr.competition_code({"lab_code": "POR-PL", "seriesSlug": "x"}) == "POR-PL"
 
 
 def test_a_spec_never_trades_outside_the_backtest_universe():
@@ -83,14 +92,14 @@ def test_a_spec_never_trades_outside_the_backtest_universe():
 def test_markets_come_from_the_family_and_the_outcome_label():
     m = lr.parse_markets(_event())
     assert set(m["win"]) == {"Arsenal", "Chelsea"}
-    assert m["draw"]["token_id"] == "d1"
-    assert m["ou25"]["over"]["token_id"] == "o"
-    assert m["ou25"]["under"]["token_id"] == "u"
+    assert m["draw"]["slug"] == D                                   # never the first-half draw
+    assert (m["ou25"]["over"]["slug"], m["ou25"]["over"]["side"]) == (T, "long")
+    assert (m["ou25"]["under"]["slug"], m["ou25"]["under"]["side"]) == (T, "short")
 
 
 def test_an_over_needs_no_sides():
     leg, label, _ = lr.pick({"market": "ou25", "side": "over", "leagues": None}, _view())
-    assert leg["token_id"] == "o" and label.startswith("Over 2.5")
+    assert (leg["slug"], leg["side"]) == (T, "long") and label.startswith("Over 2.5")
 
 
 # ── sides ────────────────────────────────────────────────────────────────────
@@ -104,12 +113,12 @@ def test_a_swapped_title_still_buys_the_real_home_team():
     # Polymarket titles it "Arsenal vs. Chelsea"; ESPN says Chelsea are at home.
     leg, label, _ = lr.pick({"market": "1x2", "side": "home", "leagues": None},
                             _view(home="Chelsea", away="Arsenal"))
-    assert leg["token_id"] == "c1" and label.startswith("Chelsea")
+    assert leg["slug"] == C and label.startswith("Chelsea")
 
 
 def test_the_favourite_filter_reads_the_backed_side():
     spec = {"market": "1x2", "side": "home", "leagues": None, "fav_status": "favorite"}
-    assert lr.pick(spec, _view(home="Arsenal", away="Chelsea"))[0]["token_id"] == "a1"
+    assert lr.pick(spec, _view(home="Arsenal", away="Chelsea"))[0]["slug"] == A
     assert lr.pick(spec, _view(home="Chelsea", away="Arsenal"))[0] is None
 
 
@@ -476,19 +485,19 @@ def _both_legs(spec, ev):
 def test_the_favourite_is_found_at_whichever_end_it_is():
     spec = _spec(side="team", fav_status="favorite")
     # Arsenal are 0.55 to Chelsea's 0.20, at home here and away there.
-    assert [p[0]["token_id"] if p[0] else None for p in _both_legs(spec, _view(home="Arsenal", away="Chelsea"))] == ["a1", None]
-    assert [p[0]["token_id"] if p[0] else None for p in _both_legs(spec, _view(home="Chelsea", away="Arsenal"))] == [None, "a1"]
+    assert [p[0]["slug"] if p[0] else None for p in _both_legs(spec, _view(home="Arsenal", away="Chelsea"))] == [A, None]
+    assert [p[0]["slug"] if p[0] else None for p in _both_legs(spec, _view(home="Chelsea", away="Arsenal"))] == [None, A]
     spec = _spec(side="team", fav_status="underdog")
-    assert [p[0]["token_id"] if p[0] else None for p in _both_legs(spec, _view(home="Arsenal", away="Chelsea"))] == [None, "c1"]
+    assert [p[0]["slug"] if p[0] else None for p in _both_legs(spec, _view(home="Arsenal", away="Chelsea"))] == [None, C]
 
 
 def test_a_named_team_fires_once_at_either_end_and_never_without_real_sides():
     spec = _spec(side="team", team="Chelsea")
-    assert [p[0]["token_id"] if p[0] else None for p in _both_legs(spec, _view(home="Arsenal", away="Chelsea"))] == [None, "c1"]
-    assert [p[0]["token_id"] if p[0] else None for p in _both_legs(spec, _view(home="Chelsea", away="Arsenal"))] == ["c1", None]
+    assert [p[0]["slug"] if p[0] else None for p in _both_legs(spec, _view(home="Arsenal", away="Chelsea"))] == [None, C]
+    assert [p[0]["slug"] if p[0] else None for p in _both_legs(spec, _view(home="Chelsea", away="Arsenal"))] == [C, None]
     # Against a team: its opponent, wherever that is.
     spec = _spec(side="opponent", team="Chelsea")
-    assert [p[0]["token_id"] if p[0] else None for p in _both_legs(spec, _view(home="Chelsea", away="Arsenal"))] == ["a1", None]
+    assert [p[0]["slug"] if p[0] else None for p in _both_legs(spec, _view(home="Chelsea", away="Arsenal"))] == [A, None]
     # Without ESPN it cannot know which end is which, and skips rather than guess.
     assert all(p[0] is None and "ESPN" in p[2] for p in _both_legs(spec, _view()))
     # Nor does it fire on a game the team is not in.
@@ -499,7 +508,7 @@ def test_a_draw_in_a_teams_games_needs_that_team_and_buys_the_draw():
     spec = _spec(side="draw", team="Chelsea")
     assert all(lr.needs_sides(leg) for leg in lr.flat_legs(spec))
     picks = _both_legs(spec, _view(home="Chelsea", away="Arsenal"))
-    assert [p[0]["token_id"] if p[0] else None for p in picks] == ["d1", None]
+    assert [p[0]["slug"] if p[0] else None for p in picks] == [D, None]
 
 
 def test_a_relative_rules_bound_lands_on_the_team_it_means(monkeypatch):
@@ -511,10 +520,10 @@ def test_a_relative_rules_bound_lands_on_the_team_it_means(monkeypatch):
     assert "away last_gd" in lr.form_verdict(leg, away, home)
 
 
-def test_every_lab_league_with_a_current_espn_feed_can_have_its_sides_confirmed():
-    # sco.3 and sco.4 answer, with a season that stopped on 2025-09-27.
-    assert set(lr.LAB_CODES) - set(lr.ESPN_CODE) == {"SCO-L1", "SCO-L2"}
-    assert not set(lr.ESPN_CODE) - set(lr.LAB_CODES)
+def test_every_lab_league_can_have_its_sides_confirmed():
+    # Scottish League One and Two (ESPN's frozen sco.3 / sco.4) left the Lab with
+    # the move to Polymarket US, which lists neither.
+    assert set(lr.LAB_CODES) == set(lr.ESPN_CODE)
 
 
 def test_the_language_is_the_same_in_all_of_its_places():
@@ -540,7 +549,7 @@ def test_the_backtest_holds_exactly_the_leagues_the_runner_trades():
     # bt_features is what "all leagues" means in a test. A league in it that the
     # runner does not trade is a bet the backtest counted and no agent can place.
     site = open(os.path.join(REPO, "site", "app", "lib", "backtest.ts")).read()
-    sql = open(os.path.join(REPO, "db", "086_more_leagues.sql")).read()
+    sql = open(os.path.join(REPO, "db", "093_us_leagues.sql")).read()
     listed = re.search(r"AND l\.code IN \((.*?)\)", sql, re.S).group(1)
     assert set(re.findall(r"'([A-Z0-9-]+)'", listed)) == set(lr.LAB_CODES)
     assert set(re.findall(r"code: '([A-Z0-9-]+)'", site)) == set(lr.LAB_CODES)

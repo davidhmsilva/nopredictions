@@ -102,7 +102,7 @@ Only add filters the user actually implied — do not invent extra conditions.
 - Over/under in a league marked "result markets only": we hold no prices there. Suggest the result market in that league, or over/under in another.
 - Football: Asian handicap, BTTS, correct score, corners, cards, half-time markets, cup ties, European competitions (Champions League etc.), derbies/rivalries, xG conditions, league-table position.
 - NBA: player props, quarter/half markets, series prices, and ANYTHING about a season after ${NBA_SEASON_MAX}-22.
-- Both: player-level anything (injuries, lineups, trades, coaches), referees, weather, in-play/live conditions, and Polymarket prices.
+- Both: player-level anything (injuries, lineups, trades, coaches), referees, weather, in-play/live conditions, and Polymarket US prices.
 - If the theory is vague but clearly testable in spirit, translate it to the nearest concrete spec and note the approximation in "caveats" instead of refusing.
 - If a theory is about a real NBA market but names a season we do not cover, DO NOT refuse outright — set supported=true, run it over ${NBA_SEASON_MIN}-15..${NBA_SEASON_MAX}-22, and say so plainly in "caveats".
 
