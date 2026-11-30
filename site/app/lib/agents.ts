@@ -8,7 +8,7 @@
  *    source='lab'    built on Create from a user's idea. Its owner deploys it,
  *                    and agent/lab_strategy_runner.py (pre-match) or
  *                    agent/lab_inplay_runner.py (live rules) paper-trades it
- *                    on today's Polymarket boards.
+ *                    on today's Polymarket US boards.
  *
  *  Since 2026-10-28 an owner may PUBLISH a 'lab' agent to the Marketplace,
  *  where anyone can read its rule and its record and COPY it (db/082). A copy
@@ -119,6 +119,9 @@ export interface AgentTrade {
   pl_units: number | null
   clv: number | null
   live_money: boolean
+  /** Where it was placed: 'polymarket_us' (agents' market since 2026-11-30, db/092)
+   *  or 'polymarket' (polymarket.com, everything before). */
+  venue: string
   context: {
     home: string | null
     away: string | null
@@ -197,9 +200,25 @@ export interface AgentLearning {
   reviews: LearningReview[]
 }
 
+/** An agent's record on one venue. Agents moved from polymarket.com to Polymarket
+ *  US on 2026-11-30; a record that spans the move is shown in two parts, because
+ *  they are two different exchanges with their own prices. */
+export interface VenueRecord {
+  venue: string
+  bets: number
+  settled: number
+  wins: number
+  pl: number
+  first: string
+  last: string
+}
+
 export interface AgentDetail {
   agent: AgentSummary
   trades: AgentTrade[]
+  /** The record by venue, Polymarket US first. One entry for an agent that has
+   *  only ever traded one; empty for an agent with no bets. */
+  venues: VenueRecord[]
   /** A learning agent (rules.kind = 'price_reader') only: how it is changing
    *  the way it trades. Null for every other agent. */
   learning: AgentLearning | null
@@ -275,6 +294,9 @@ export function runBlocker(spec: Spec | InplaySpec): string | null {
   }
   if (spec.season_end != null && spec.season_end < CURRENT_SEASON - 1) {
     return `Tested only up to the ${spec.season_end}-${String(spec.season_end + 1).slice(2)} season; running it today would trade outside what was tested.`
+  }
+  if (spec.leagues?.length && !spec.leagues.some((c) => LEAGUE_CODES.has(c))) {
+    return 'Polymarket US lists no market in this league, so this agent has nowhere to trade it.'
   }
   if (noOuHistory(spec)) {
     return 'We hold no Over/Under prices for this league, so this rule has never been tested and running it would trade blind.'
@@ -616,7 +638,7 @@ async function detailOf(agent: AgentSummary): Promise<AgentDetail> {
 async function recordOf(agent: AgentSummary): Promise<Omit<AgentDetail, 'learning'>> {
   const id = agent.id
   const sql = getSql()
-  const [trades, settled] = await Promise.all([
+  const [trades, settled, venues] = await Promise.all([
     sql<(Omit<AgentTrade, 'context'> & { ctx_home: string | null; ctx_away: string | null;
           entry_minute: number | null; goals_at_entry: number | null;
           target_line: number | null; pressure_index: number | null })[]>`
@@ -631,6 +653,7 @@ async function recordOf(agent: AgentSummary): Promise<Omit<AgentDetail, 'learnin
                   then (coalesce(pt.payout_units, 0) - pt.stake_units)::float8 end as pl_units,
              pt.clv::float8                                   as clv,
              coalesce(pt.pm_live, false)                      as live_money,
+             coalesce(pt.venue, 'polymarket')                 as venue,
              v.home as ctx_home, v.away as ctx_away, v.entry_minute, v.goals_at_entry,
              v.target_line::float8 as target_line, v.pressure_index::float8 as pressure_index
         from public.v_agent_trades m
@@ -658,6 +681,21 @@ async function recordOf(agent: AgentSummary): Promise<Omit<AgentDetail, 'learnin
        where m.strategy_id = ${id} and pt.result in ('won', 'lost')
        order by coalesce(pt.resolved_at, pt.placed_at), pt.id
     `,
+    sql<VenueRecord[]>`
+      select coalesce(pt.venue, 'polymarket')                                   as venue,
+             count(*)::int                                                      as bets,
+             count(*) filter (where pt.result in ('won', 'lost'))::int           as settled,
+             count(*) filter (where pt.result = 'won')::int                     as wins,
+             coalesce(sum(coalesce(pt.payout_units, 0) - pt.stake_units)
+                      filter (where pt.result in ('won', 'lost')), 0)::float8    as pl,
+             min(pt.placed_at)                                                  as first,
+             max(pt.placed_at)                                                  as last
+        from public.v_agent_trades m
+        join public.paper_trades pt on pt.id = m.paper_trade_id
+       where m.strategy_id = ${id}
+       group by 1
+       order by (coalesce(pt.venue, 'polymarket') = 'polymarket_us') desc, 1
+    `,
   ])
 
   const { positions, legacy } = await driftPositionsOf(id)
@@ -674,6 +712,7 @@ async function recordOf(agent: AgentSummary): Promise<Omit<AgentDetail, 'learnin
       agent,
       orders: [],
       trades: [],
+      venues: [],
       positions,
       legacy_positions: legacy,
       curve: thin(closed.map((p, i) => ({ t: p.exit_at ?? p.entry_at, pl: run[i] })), CURVE_POINTS),
@@ -691,6 +730,7 @@ async function recordOf(agent: AgentSummary): Promise<Omit<AgentDetail, 'learnin
           ? { home: ctx_home, away: ctx_away, entry_minute, goals_at_entry, target_line, pressure_index }
           : null,
     })),
+    venues: [...venues],
     positions: [],
     legacy_positions: 0,
     curve: thin(settled.map((r, i) => ({ t: r.t, pl: running[i] })), CURVE_POINTS),

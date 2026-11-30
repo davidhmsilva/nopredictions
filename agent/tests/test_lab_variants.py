@@ -16,7 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import lab_strategy_runner as lr  # noqa: E402
 import lab_variants as lv  # noqa: E402
-from tests.test_lab_strategy_runner import _event  # noqa: E402
+from tests.test_lab_strategy_runner import D, _event  # noqa: E402
 
 KO = datetime(2026, 9, 12, 14, tzinfo=timezone.utc)
 DRAWS = {"market": "1x2", "side": "draw", "leagues": ["ENG-PR"], "odds_max": 3.0}
@@ -73,12 +73,19 @@ def test_an_arms_record_is_one_unit_at_the_ask_and_clv_against_the_close():
     assert lv.arm_stats([])["roi"] is None
 
 
+def test_a_polymarket_us_close_counts_for_clv():
+    rows = [{"ask": 0.25, "won": True, "close_price": 0.30, "close_source": "pmus_history_1m"},
+            {"ask": 0.50, "won": False, "close_price": 0.45, "close_source": "prices_history_1m"},
+            {"ask": 0.40, "won": False, "close_price": 0.40, "close_source": "none"}]
+    assert lv.arm_stats(rows)["clv_n"] == 2
+
+
 # ── one cycle with variants ──────────────────────────────────────────────────
 
 def _cycle(monkeypatch, now, variants, done=frozenset(), fail_variant_write=False):
-    raw = dict(_event(), tags=[{"label": "EPL", "slug": "epl"}], startTime="2026-09-12T14:00:00Z")
+    raw = dict(_event(), startTime="2026-09-12T14:00:00Z")
     strategies = [{"id": 31, "name": "draws", "theory": None, "spec": dict(DRAWS)}]
-    books = {"d1": {"best_bid": 0.24, "best_ask": 0.25, "ask_depth_usd": 500.0}}   # a 4.00 draw
+    books = {(D, "long"): {"best_bid": 0.24, "best_ask": 0.25, "ask_depth_usd": 500.0}}   # a 4.00 draw
     fetched, trades, logged = [], [], []
     monkeypatch.setattr(lr, "datetime", type("D", (datetime,), {"now": staticmethod(lambda tz=None: now)}))
     monkeypatch.setattr(lr, "_conn", lambda: object())
@@ -87,7 +94,7 @@ def _cycle(monkeypatch, now, variants, done=frozenset(), fail_variant_write=Fals
     monkeypatch.setattr(lr, "variants_entered", lambda conn, now: set(done))
     monkeypatch.setattr(lr, "fetch_upcoming", lambda now, minutes=None: fetched.append(minutes) or [raw])
     monkeypatch.setattr(lr, "already_in", lambda conn, sid, cids: False)
-    monkeypatch.setattr(lr, "_fetch_book", lambda leg: books[leg["token_id"]])
+    monkeypatch.setattr(lr, "fetch_book", lambda leg: books[(leg["slug"], leg["side"])])
     monkeypatch.setattr(lr, "write_trade", lambda *a: trades.append(a[1]["id"]) or 99)
 
     def write(conn, rows):

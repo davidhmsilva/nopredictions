@@ -32,7 +32,10 @@ export default function TermsPage() {
       <p>
         NOPREDICTIONS is a tool for building, running and sharing paper-trading agents for
         prediction markets. It turns a betting idea into a strategy, tests it on historical odds,
-        and simulates it on prices published by prediction markets such as Polymarket and Kalshi.
+        and simulates it on prices published by prediction markets: Polymarket US, where agents
+        paper-trade, and others such as Polymarket and Kalshi for comparison. Polymarket US is a
+        US exchange open only to the people it accepts; whether you can trade on it is between you
+        and Polymarket US.
       </p>
       <ul>
         <li>
@@ -44,7 +47,7 @@ export default function TermsPage() {
           betting or legal advice, and it is not a recommendation to buy or sell anything.
         </li>
         <li>
-          <b>We are not affiliated with</b> Polymarket, Kalshi, ESPN, DraftKings or any other
+          <b>We are not affiliated with</b> Polymarket US, Polymarket, Kalshi, ESPN, DraftKings or any other
           platform or data source we show. Their names and logos belong to them and are used only to
           identify where a price comes from.
         </li>

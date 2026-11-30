@@ -8,7 +8,7 @@ site/app/lib/inplaySpec.ts — ⚠️ change a field there and change it here.
 
     entry   the FIRST poll where every condition holds: minute window, score
             state, pressure, the team's kick-off odds band, the price paid,
-            league — then 1u at the CLOB ask, once per match per rule.
+            league — then 1u at the Polymarket US ask, once per match per rule.
     exit    hold        → settled by the market's winner
             after_goal  → a qualifying goal (any / the team's / the
                           opponent's) starts a clock; a further score change
@@ -17,8 +17,16 @@ site/app/lib/inplaySpec.ts — ⚠️ change a field there and change it here.
                           the bid. With no such goal, held to the end.
             at_minute   → sell at the bid at that minute.
 
-The P&L is net of the taker fee both ways (fav_swing_agent.cost_per_share /
-sale_per_share). Positions live in lab_inplay_positions.
+The P&L is net of the taker fee both ways (cost_per_share / sale_per_share),
+at the Polymarket US API rate of the moment of entry (pm_us.fee_rate), kept on
+the position. Positions live in lab_inplay_positions.
+
+Polymarket US since 2026-11-30 (db/092): the match is found on the Polymarket
+US soccer board (pm_us.fixtures_for_live, matched by team names, never a
+substring), the win and draw legs are its full-time winner markets, "one more
+goal" is the full-game total at goals + 0.5 bought long, and a held position
+settles on the market's settlement for the side bought. Positions opened on
+polymarket.com before that are sold and settled there, by their CLOB token.
 
 Runs inside pressure_agent.py on the same api-football poll as the operator's
 arms — a second process would double the live calls, and the quota is what
@@ -33,7 +41,6 @@ import argparse
 import json
 import logging
 import os
-import re
 import sys
 from datetime import datetime, timezone
 
@@ -42,17 +49,16 @@ import psycopg2.extras
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from fav_pressure_agent import _yes_token, resolve_side          # noqa: E402
+from fav_pressure_agent import resolve_side                       # noqa: E402
 from fav_swing_agent import (                                     # noqa: E402
-    SwingState,
     _winner,
     cost_per_share,
     sale_per_share,
-    win_legs,
 )
 from ht_pressure_agent import current_pressure, opening_pressure  # noqa: E402
-from late_goals_observer import _fetch_book, ladder_of            # noqa: E402
+from late_goals_observer import _fetch_book                       # noqa: E402
 from live_tracker import PressureSignals                          # noqa: E402
+import pm_us                                                      # noqa: E402
 from pressure_agent import match_pm_fixture                       # noqa: E402
 
 log = logging.getLogger("lab_inplay")
@@ -62,7 +68,7 @@ PRESSURE_GATES = {
     "pressing": {"own": 19.0, "gap": 20.0, "match": 19.0},
     "dominating": {"own": 29.0, "gap": 28.0, "match": 25.0},
 }
-FEE_RATE = 0.05
+VENUE = pm_us.VENUE
 STAKE_UNITS = 1.0
 MIN_ASK, MAX_ASK = 0.02, 0.98
 MAX_SPREAD = 0.05
@@ -71,7 +77,45 @@ EXIT_MAX_SPREAD = 0.06
 EXIT_FORCE_S = 900          # 15 minutes past the moment it was due, sell at any bid
 ONE_ENTRY_WINDOW_H = 6
 
-_DRAW_Q = re.compile(r"end\s+in\s+a\s+draw\?$", re.I)
+
+
+class UsKickoff:
+    """Polymarket US title -> {"legs": {team: {"price": mid}}}, the win legs as
+    last read BEFORE kick-off from the board's listing (the shape team_side
+    reads). A fixture first seen after kick-off falls back on price history at
+    kick-off (pm_us.close_at), read once and kept."""
+
+    def __init__(self):
+        self.ko: dict[str, dict] = {}
+        self._history_tried: set[str] = set()
+
+    def capture(self, fixtures: list[dict], now: datetime | None = None) -> None:
+        now = now or datetime.now(timezone.utc)
+        for fx in fixtures:
+            ko, title = fx.get("kickoff"), fx.get("title")
+            if not title or ko is None or now >= ko or fx.get("live"):
+                continue
+            mids = pm_us.win_mids(fx)
+            if len(mids) == 2:
+                self.ko[title] = {"legs": {n: {"price": p} for n, p in mids.items()}}
+
+    def get(self, fx: dict) -> dict | None:
+        title = fx.get("title")
+        if title in self.ko or not title:
+            return self.ko.get(title)
+        if title in self._history_tried or fx.get("kickoff") is None:
+            return None
+        self._history_tried.add(title)
+        legs = {}
+        for name, leg in pm_us.parse_markets(fx)["win"].items():
+            hit = pm_us.close_at(leg["slug"], fx["kickoff"])
+            if hit is None:
+                return None
+            legs[name] = {"price": hit[1]}
+        if len(legs) != 2:
+            return None
+        self.ko[title] = {"legs": legs}
+        return self.ko[title]
 
 
 # ── reading a fixture ────────────────────────────────────────────────────────
@@ -158,30 +202,34 @@ def odds_in(lo, hi, price: float | None) -> bool:
 
 def market_token(spec: dict, fx: dict, side: str | None, home: str, away: str,
                  goals: int) -> dict | None:
-    """{token_id, condition_id, question, target_line?} for what the rule buys."""
+    """{slug, side, question, target_line?} for what the rule buys on Polymarket
+    US. The win leg is the full-time winner market whose LONG side names the
+    team, resolved against api-football's sides (never the title order); "one
+    more goal" is the full-game total at goals + 0.5, long. `fx` must carry the
+    totals for that: the board's listing holds the 1X2 only (cycle() reads the
+    whole event first)."""
     market = spec["market"]
     if market == "win":
-        for name, leg in win_legs(fx).items():
+        for name, leg in pm_us.parse_markets(fx)["win"].items():
             if resolve_side(name, home, away) == side:
-                return {"token_id": leg["token_id"], "condition_id": leg.get("condition_id"),
-                        "question": leg.get("question")}
+                return {"slug": leg["slug"], "side": leg["side"], "question": leg.get("question")}
         return None
     if market == "draw":
-        for m in fx.get("markets") or []:
-            if m.get("closed"):
-                continue
-            q = (m.get("question") or "").strip()
-            if _DRAW_Q.search(q) and "half" not in q.lower():
-                tok = _yes_token(m)
-                if tok:
-                    return {"token_id": tok, "condition_id": m.get("conditionId"), "question": q}
-        return None
+        leg = pm_us.parse_markets(fx)["draw"]
+        return {"slug": leg["slug"], "side": leg["side"], "question": leg.get("question")} if leg else None
     line = goals + 0.5                                          # next_goal
-    cell = ladder_of(fx).get(line)
-    if not cell or not cell.get("token_id"):
+    leg = pm_us.total_leg(fx, line, over=True)
+    if leg is None:
         return None
-    return {"token_id": cell["token_id"], "condition_id": cell.get("condition_id"),
-            "question": cell.get("question"), "target_line": line}
+    return {"slug": leg["slug"], "side": leg["side"], "question": leg.get("question"),
+            "target_line": line}
+
+
+def position_book(pos: dict) -> dict | None:
+    """The book a held position would sell into, on the venue it was bought on."""
+    if (pos.get("venue") or "polymarket") == VENUE:
+        return pm_us.book(pos["market_slug"], pos.get("side") or "long")
+    return _fetch_book({"token_id": pos["token_id"]})
 
 
 def book_verdict(book: dict | None, spec: dict) -> str | None:
@@ -309,36 +357,40 @@ def enter(conn, rule: dict, sig: PressureSignals, fx: dict, side: str | None, ko
           reading, tok: dict, book: dict) -> int:
     spec = rule["spec"]
     ask = float(book["best_ask"])
-    shares = STAKE_UNITS / cost_per_share(ask, FEE_RATE)
+    rate = pm_us.fee_rate()
+    shares = STAKE_UNITS / cost_per_share(ask, rate)
     title = fx.get("title") or f"{sig.home} vs {sig.away}"
     team = (sig.home if side == "home" else sig.away) if side else None
     what = {"win": f"{team} to win", "draw": "Draw",
             "next_goal": f"Over {tok.get('target_line')} goals"}[spec["market"]]
     reasoning = (
         f"Lab live rule \"{rule['name'][:120]}\". {sig.home} {sig.home_goals}-{sig.away_goals} "
-        f"{sig.away} {sig.minute}'. Bought {what} at the ask {ask:.3f} ({1 / ask:.2f})"
+        f"{sig.away} {sig.minute}'. Bought {what} on Polymarket US at the ask {ask:.3f} "
+        f"({1 / ask:.2f}), API taker fee {rate:g} x p(1-p)"
         + (f"; {team} was {1 / ko_price:.2f} at kick-off" if ko_price else "")
         + (f"; pressure {reading[0]:.0f}-{reading[1]:.0f}" if reading else "")
         + ". 1u, PAPER."
     )
     with conn.cursor() as cur:
         cur.execute("""INSERT INTO paper_trades (strategy_id, outcome, entry_price, entry_odds,
-                                                 stake_units, reasoning, confidence, pm_token_id, pm_live)
-                       VALUES (%s,%s,%s,%s,%s,%s,'paper',%s,false) RETURNING id""",
-                    (rule["id"], f"{what} — {title}", ask, 1 / ask, STAKE_UNITS, reasoning, tok["token_id"]))
+                                                 stake_units, reasoning, confidence, pm_live,
+                                                 venue, fee_rate, pm_side)
+                       VALUES (%s,%s,%s,%s,%s,%s,'paper',false,%s,%s,%s) RETURNING id""",
+                    (rule["id"], f"{what} — {title}", ask, 1 / cost_per_share(ask, rate), STAKE_UNITS,
+                     reasoning, VENUE, rate, tok["side"]))
         ptid = cur.fetchone()[0]
         cur.execute("""
             INSERT INTO lab_inplay_positions
               (strategy_id, paper_trade_id, spec, fixture_id, league, home, away, event_title,
-               market, team_side, team_name, ko_price, token_id, condition_id, target_line,
+               market, team_side, team_name, ko_price, venue, market_slug, side, target_line,
                entry_minute, entry_home_goals, entry_away_goals, entry_ask, entry_bid,
                home_pressure, away_pressure, stats_source, shares, fee_rate, last_seen_at, last_minute)
-            VALUES (%s,%s,%s::jsonb,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,now(),%s)""",
+            VALUES (%s,%s,%s::jsonb,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,now(),%s)""",
                     (rule["id"], ptid, json.dumps(spec), sig.fixture_id, sig.league, sig.home, sig.away,
-                     title, spec["market"], side, team, ko_price, tok["token_id"], tok.get("condition_id"),
+                     title, spec["market"], side, team, ko_price, VENUE, tok["slug"], tok["side"],
                      tok.get("target_line"), sig.minute, sig.home_goals, sig.away_goals, ask,
                      book["best_bid"], reading[0] if reading else None, reading[1] if reading else None,
-                     sig.stats_source, shares, FEE_RATE, sig.minute))
+                     sig.stats_source, shares, rate, sig.minute))
     conn.commit()
     return ptid
 
@@ -388,7 +440,7 @@ def manage(conn, signals: dict, dry_run: bool = False) -> dict:
         act = step(pos, sig.home_goals, sig.away_goals, sig.minute, now)
         if act == "sell_due":
             waited = (now - pos["goal_seen_at"]).total_seconds()
-            book = _fetch_book({"token_id": pos["token_id"]})
+            book = position_book(pos)
             if exit_book_ok(book, waited):
                 bid = float(book["best_bid"])
                 payout = float(pos["shares"]) * sale_per_share(bid, float(pos["fee_rate"]))
@@ -407,25 +459,26 @@ def manage(conn, signals: dict, dry_run: bool = False) -> dict:
     return counts
 
 
-def cycle(conn, signals: dict, pm_fixtures: list[dict], state: SwingState,
+def cycle(conn, signals: dict, us_fixtures: list[dict], state: UsKickoff,
           dry_run: bool = False) -> dict:
-    """Manage what is held, then look for entries. Returns counts for the log."""
+    """Manage what is held, then look for entries on the Polymarket US board
+    (`us_fixtures`, pm_us.fixtures_for_live). Returns counts for the log."""
     if conn is None:
         return {}
     rules = running_rules(conn)
     counts = manage(conn, signals, dry_run)
     counts.update(rules=len(rules), entered=0)
-    state.capture(pm_fixtures)                     # kick-off prices, every fixture, before KO
+    state.capture(us_fixtures)                     # kick-off prices, every fixture, before KO
     if not rules:
         return counts
-    from lab_strategy_runner import competition_code
     done = entered_keys(conn)
+    full_events: dict[str, dict | None] = {}
     for sig in signals.values():
-        fx = match_pm_fixture(sig, pm_fixtures)
+        fx = match_pm_fixture(sig, us_fixtures)
         if fx is None:
             continue
-        code = competition_code(fx)
-        ko = state.ko.get(fx["title"])
+        code = fx.get("lab_code")
+        ko = state.get(fx)
         for rule in rules:
             if (rule["id"], sig.fixture_id) in done or (rule["id"], sig.home, sig.away) in done:
                 continue
@@ -433,10 +486,17 @@ def cycle(conn, signals: dict, pm_fixtures: list[dict], state: SwingState,
             ok, side, ko_price, reading = pre_book_checks(spec, sig, fx, ko, code)
             if not ok:
                 continue
-            tok = market_token(spec, fx, side, sig.home, sig.away, sig.home_goals + sig.away_goals)
+            board = fx
+            if spec["market"] == "next_goal":          # the listing holds the 1X2 only
+                if fx["slug"] not in full_events:
+                    full_events[fx["slug"]] = pm_us.event(fx["slug"])
+                board = full_events[fx["slug"]]
+                if board is None:
+                    continue
+            tok = market_token(spec, board, side, sig.home, sig.away, sig.home_goals + sig.away_goals)
             if tok is None:
                 continue
-            book = _fetch_book({"token_id": tok["token_id"]})
+            book = pm_us.book(tok["slug"], tok["side"])
             why = book_verdict(book, spec)
             if why:
                 log.info(f"[lab-live] #{rule['id']} {sig.home} v {sig.away} {sig.minute}': skip — {why}")
@@ -458,9 +518,18 @@ def settle(conn) -> int:
                         WHERE status IN ('open', 'goal_pending')
                           AND entered_at < now() - interval '2 hours'""")
         pending = [dict(r) for r in cur.fetchall()]
-    winners = {p["condition_id"]: _winner(p["condition_id"]) for p in pending if p["condition_id"]}
+    us = [p for p in pending if (p.get("venue") or "polymarket") == VENUE and p.get("market_slug")]
+    com = [p for p in pending if (p.get("venue") or "polymarket") != VENUE]
+    settled = {p["market_slug"]: pm_us.settlement(p["market_slug"]) for p in us}
+    winners = {p["condition_id"]: _winner(p["condition_id"]) for p in com if p["condition_id"]}
     n = 0
-    for p in pending:
+    for p in us:
+        won = pm_us.won(settled.get(p["market_slug"]), p.get("side") or "long")
+        if won is None:
+            continue
+        close(conn, p, reason="held_won" if won else "held_lost", payout=float(p["shares"]) if won else 0.0)
+        n += 1
+    for p in com:
         w = winners.get(p["condition_id"])
         if not w or p["token_id"] not in w:
             continue

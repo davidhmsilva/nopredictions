@@ -1,6 +1,6 @@
 /** How a price and a time are written for the person reading them.
  *
- *  🔑 Every price this site holds is a PROBABILITY — a Polymarket share price
+ *  🔑 Every price this site holds is a PROBABILITY — a Polymarket US contract price
  *     is one — and closing odds from our own database are turned into one on
  *     the way in. This file is the only place a price becomes text, so the
  *     format follows the reader instead of whoever wrote the component.

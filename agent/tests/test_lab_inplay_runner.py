@@ -96,26 +96,59 @@ def test_at_minute_and_hold():
     assert lr.step(h, 3, 3, 89, T0) == "hold"
 
 
-def _mkt(q, outcomes, toks, prices, cid):
-    return {"question": q, "outcomes": json.dumps(outcomes), "clobTokenIds": json.dumps(toks),
-            "outcomePrices": json.dumps(prices), "conditionId": cid}
+def _sides(yes, no, team=None):
+    long = {"description": yes, "long": True, "price": "0.50", "quote": {"value": "0.51"}}
+    short = {"description": no, "long": False, "price": "0.51", "quote": {"value": "0.50"}}
+    if team:
+        long["team"] = short["team"] = {"name": team}
+    return [short, long]
 
 
-FX = {"title": "FC Porto vs. CD Tondela", "markets": [
-    _mkt("Will FC Porto win on 2026-09-29?", ["Yes", "No"], ["py", "pn"], ["0.7", "0.3"], "0xp"),
-    _mkt("Will CD Tondela win on 2026-09-29?", ["Yes", "No"], ["ty", "tn"], ["0.1", "0.9"], "0xt"),
-    _mkt("Will FC Porto vs. CD Tondela end in a draw?", ["Yes", "No"], ["dy", "dn"], ["0.2", "0.8"], "0xd"),
-    _mkt("Will the first half of FC Porto vs. CD Tondela end in a draw?", ["Yes", "No"], ["hy", "hn"], ["0.4", "0.6"], "0xh"),
-    _mkt("FC Porto vs. CD Tondela: O/U 1.5", ["Over", "Under"], ["o15", "u15"], ["0.6", "0.4"], "0x15"),
+def _mkt(kind, slug, q, sides):
+    return {"sportsMarketType": kind, "slug": slug, "question": q, "marketSides": sides, "active": True}
+
+
+W, TOT = "soccer_team_full_time_winner", "soccer_team_full_game_total"
+FX = {"title": "FC Porto vs. CD Tondela", "slug": "ligpor-fcp-ton-2026-09-29", "markets": [
+    _mkt(W, "atc-ligpor-fcp-ton-2026-09-29-fcp", "Will FC Porto win?", _sides("Yes", "No", "FC Porto")),
+    _mkt(W, "atc-ligpor-fcp-ton-2026-09-29-ton", "Will CD Tondela win?", _sides("Yes", "No", "CD Tondela")),
+    _mkt(W, "atc-ligpor-fcp-ton-2026-09-29-draw", "Will it end in a draw?", _sides("Yes", "No")),
+    _mkt("soccer_team_first_half_winner", "atc-ligpor-fcp-ton-2026-09-29-fh-draw",
+         "Will the first half end in a draw?", _sides("Yes", "No")),
+    _mkt(TOT, "tsc-ligpor-fcp-ton-2026-09-29-1pt5", "More than 1.5?", _sides("Over", "Under")),
 ]}
 
 
 def test_the_market_bought_is_the_one_named():
-    assert lr.market_token(_spec(market="win"), FX, "away", "FC Porto", "Tondela", 0)["token_id"] == "ty"
-    assert lr.market_token(_spec(market="draw"), FX, None, "FC Porto", "Tondela", 0)["token_id"] == "dy"
+    win = lr.market_token(_spec(market="win"), FX, "away", "FC Porto", "Tondela", 0)
+    assert (win["slug"], win["side"]) == ("atc-ligpor-fcp-ton-2026-09-29-ton", "long")
+    draw = lr.market_token(_spec(market="draw"), FX, None, "FC Porto", "Tondela", 0)
+    assert draw["slug"] == "atc-ligpor-fcp-ton-2026-09-29-draw"       # never the first-half one
     ng = lr.market_token(_spec(market="next_goal"), FX, None, "FC Porto", "Tondela", 1)
-    assert ng["token_id"] == "o15" and ng["target_line"] == 1.5
+    assert (ng["slug"], ng["side"], ng["target_line"]) == ("tsc-ligpor-fcp-ton-2026-09-29-1pt5", "long", 1.5)
     assert lr.market_token(_spec(market="next_goal"), FX, None, "FC Porto", "Tondela", 3) is None
+
+
+def test_kickoff_prices_are_the_last_read_before_the_whistle():
+    ko = datetime(2026, 9, 29, 19, tzinfo=timezone.utc)
+    state = lr.UsKickoff()
+    state.capture([dict(FX, kickoff=ko)], now=ko - timedelta(minutes=5))
+    legs = state.ko["FC Porto vs. CD Tondela"]["legs"]
+    assert set(legs) == {"FC Porto", "CD Tondela"} and legs["FC Porto"]["price"] == 0.505
+    # After kick-off a fresh read is not "at kick-off": the last one stands.
+    moved = dict(FX, kickoff=ko, markets=[])
+    state.capture([moved], now=ko + timedelta(minutes=1))
+    assert state.get(moved)["legs"]["FC Porto"]["price"] == 0.505
+
+
+def test_a_position_sells_into_the_book_of_its_own_venue(monkeypatch):
+    seen = []
+    monkeypatch.setattr(lr.pm_us, "book", lambda slug, side: seen.append(("us", slug, side)) or {})
+    monkeypatch.setattr(lr, "_fetch_book", lambda tok: seen.append(("com", tok["token_id"])) or {})
+    lr.position_book({"venue": "polymarket_us", "market_slug": "tsc-x-1pt5", "side": "long"})
+    lr.position_book({"venue": "polymarket", "token_id": "123"})
+    lr.position_book({"token_id": "456"})                          # rows from before db/092
+    assert seen == [("us", "tsc-x-1pt5", "long"), ("com", "123"), ("com", "456")]
 
 
 def _sig(**kw):

@@ -3464,3 +3464,61 @@ off an arm ("phase:live" / "phase:pre"), not only a sport. Priors still apply: f
 pre-match PM shortening lost in football (H-STEAM-FOLLOW), and 24-48 h flow was a martingale
 (H-PM-FLOW); informed WALLETS did beat the close, which is the next arm worth building
 (smart_money: wallets whose own settled record on the tape beats their prices).
+
+## The agents move to Polymarket US (2026-11-30)
+
+By the operator's direction the product's target market is the US, so the agents
+people build trade **Polymarket US** from 2026-11-30 (db/092, `agent/pm_us.py`). The
+operator's own agents stay on polymarket.com and move one at a time.
+
+**What changed since the venues report (2026-10-11).** That report filed Polymarket US
+under "partner key only". It no longer is: `https://gateway.polymarket.us` serves
+markets, events, books, settlement and price history with no key, 25 requests/s per IP,
+and it answered from Portugal on 2026-11-30 (polymarket.com does not). Only trading and
+the WebSockets (`api.polymarket.us`) need a KYC'd US account. The 10-11 volume tracker
+already had Polymarket US at ~2.3× polymarket.com.
+
+**Coverage, 2026-11-30** (`/v2/sports`): 161 soccer leagues, 72 with open fixtures, 569
+events. A big fixture carries ~100 markets (Coventry v Ipswich, EPL: 1X2, full-game
+totals 0.5-5.5, team totals, first-half and second-half winners and totals, spreads,
+BTTS, corners 6.5-12.5, exact score, first scorer, player goals); a small league carries
+the 1X2 alone (3 markets an event). 29 of the Lab's 33 leagues map to one series slug
+each. Not listed: Scottish Championship, League One, League Two. Unproven: `sld`
+"Superliga" had no fixture to show it is Denmark's (`slr` "SuperLiga" is Romania's,
+Farul v FCSB), so the Danish Superliga left the Lab too, until a fixture proves it.
+
+**How a market is shaped, and the traps:**
+- One instrument per market with a long and a short side, named by a slug; no tokens.
+  1X2 = three markets `atc-…-{home|draw|away}`; O/U 2.5 = `tsc-…-2pt5`, Over long.
+- ⚠️ The first-half winner is `atc-…-fh-{team|draw}`: same prefix, same question shape.
+  Only `sportsMarketType` (`soccer_team_full_time_winner` vs
+  `soccer_team_first_half_winner`) separates them.
+- The listing (`/v2/leagues/{slug}/events`) carries the 1X2 only; `/v1/events/slug/{slug}`
+  carries every market. In the listing a side's `price` is the best bid and its
+  `quote` the best ask (checked against `/book`).
+- `/v1/markets/{slug}/book` is the long side's book. The short side is the mirror: its ask
+  is 1 − the long's best bid, its depth the long's bids.
+- `/settlement` is the long side's price, 1 or 0, and 404 until then.
+- `/v1/price-history` gives `longPrice` (the long ask) and `shortPrice` (1 − long bid),
+  ~1-minute points on a custom range of up to a day.
+- Live events carry `live`, `ended`, `score` ("1-0"), `elapsed` ("63'"), `period`
+  (NS / 1H / HT / 2H / POST).
+- ⚠️ Cloudflare's 429 "error code: 1015" comes as plain text, not JSON, and well under the
+  documented 25 requests/s: a few hundred requests over ~10 minutes of testing (bursts of
+  10-15/s, then ~4/s) got this IP banned, and once banned, ~11 requests a minute later
+  were refused again. Not measured further. So `pm_us` paces itself to 4/s, reads the
+  sport in one paged listing (~6 requests) instead of a request per league, asks for a
+  full event only where a rule wants Over/Under, and after a 429 that outlasts its
+  retries answers None for 60 s, so a banned cycle ends in seconds. A pre-match cycle
+  costs ~10-20 requests every 5 minutes.
+- Every market listed `feeCoefficient` 0.11 (the app's tier-1 taker rate). The API rate
+  is 0.0695, and 70% of it is rebated through 2026-12-31 ET: 0.02085 net, against the
+  0.05 this project charged polymarket.com trades. Per unit staked at 0.50 that is 1.0%
+  against 2.5%; at 0.70, 0.6% against 1.5%.
+
+**Not measured yet, and the next tests:** whether Polymarket US prices football as well as,
+better or worse than polymarket.com on the same fixtures (cross-venue gap, H-CROSS-VENUE-N
+with a third book); whether the 0.02085 fee turns any of the operator's arms that were
+just under water on polymarket.com positive (re-price their recorded entries at the US
+fee); and a US price history for the backtest's venue panel (`bt_venue_prices`), which
+still shows polymarket.com.

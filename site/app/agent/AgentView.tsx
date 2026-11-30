@@ -11,7 +11,7 @@
 
 import Link from 'next/link'
 import { useState, type FormEvent } from 'react'
-import type { AgentDetail, AgentLearning, AgentOrder, AgentSummary, DriftPosition, LearningArm } from '../lib/agents'
+import type { AgentDetail, AgentLearning, AgentOrder, AgentSummary, DriftPosition, LearningArm, VenueRecord } from '../lib/agents'
 import { dateText, dayTimeText, oddsText, useOddsFormat } from '../lib/display'
 import { EquityChart, StatusBadge, ago, pct, pickOf, settledOf, sinceText, tone, units } from './parts'
 import { StrategyCard } from '../components/StrategyCard'
@@ -120,7 +120,7 @@ function Learning({ learning }: { learning: AgentLearning }) {
       </div>
       <p className="ag-note">
         Settled counts every bet of an approach, on the tab or watched. Under {VERDICT_N} settled bets an
-        approach has a record, not a result. CLV is the move from the price it paid to Polymarket&apos;s price at
+        approach has a record, not a result. CLV is the move from the price it paid to the market&apos;s price at
         the start, for bets placed before it.
       </p>
       {earlier.length > 0 && (
@@ -481,6 +481,56 @@ function Tiles({ a }: { a: AgentSummary }) {
   )
 }
 
+const VENUE_NAME: Record<string, string> = {
+  polymarket_us: 'Polymarket US',
+  polymarket: 'Polymarket (international)',
+}
+
+/** The record in two parts when it spans the move to Polymarket US (2026-11-30):
+ *  two exchanges, two sets of prices, so neither part is allowed to pass for the
+ *  other. The tiles and the curve above still count both. */
+function Venues({ venues }: { venues: VenueRecord[] }) {
+  if (venues.length < 2) return null
+  return (
+    <section className="gc-section">
+      <h2 className="gc-h2">Where it traded</h2>
+      <div className="sc-table-wrap">
+        <table className="sc-table">
+          <thead>
+            <tr>
+              <th>Market</th>
+              <th className="ag-hide-m">From</th>
+              <th className="ag-c-num">Bets</th>
+              <th className="ag-c-num">Settled</th>
+              <th className="ag-c-num">Won</th>
+              <th className="ag-c-num">P&amp;L</th>
+            </tr>
+          </thead>
+          <tbody>
+            {venues.map((v) => (
+              <tr key={v.venue}>
+                <td><span className="ag-t-pick">{VENUE_NAME[v.venue] ?? v.venue}</span></td>
+                <td className="ag-hide-m np-num">
+                  {dateText(new Date(v.first))} – {v.venue === 'polymarket_us' ? 'now' : dateText(new Date(v.last))}
+                </td>
+                <td className="ag-c-num np-num">{v.bets.toLocaleString('en-US')}</td>
+                <td className="ag-c-num np-num">{v.settled.toLocaleString('en-US')}</td>
+                <td className="ag-c-num np-num">{v.wins.toLocaleString('en-US')}</td>
+                <td className={`ag-c-num np-num ${tone(v.pl)}`}>{units(v.pl)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="ag-note">
+        Agents trade on Polymarket US since 30 November 2026. Earlier bets were placed at Polymarket
+        (international) prices, a different exchange with its own book, so they are kept apart here.
+        The tiles and the curve count both.
+      </p>
+    </section>
+  )
+}
+
 export function AgentView({
   detail,
   actions,
@@ -495,6 +545,8 @@ export function AgentView({
 }) {
   const fmt = useOddsFormat()
   const { agent: a, trades, curve, positions } = detail
+  const venues = detail.venues ?? []
+  const mixed = venues.length > 1
   const isDriftDetail = (positions?.length ?? 0) > 0 || (detail.legacy_positions ?? 0) > 0
   const settled = settledOf(a)
   const bt = a.backtest
@@ -522,6 +574,8 @@ export function AgentView({
         <h2 className="gc-h2">Profit and loss</h2>
         <EquityChart curve={curve} />
       </section>
+
+      <Venues venues={venues} />
 
       {a.spec && (
         <section className="gc-section">
@@ -607,6 +661,9 @@ export function AgentView({
                             {pick}
                             {t.live_money && (
                               <span className="np-badge is-warn ag-real" title="This bet was placed with real money">REAL</span>
+                            )}
+                            {mixed && t.venue !== 'polymarket_us' && (
+                              <span className="np-badge is-info ag-real" title="Placed at Polymarket (international) prices, before agents moved to Polymarket US">INTL</span>
                             )}
                           </span>
                           {event && <span className="ag-t-event">{event}</span>}

@@ -129,6 +129,11 @@ def stop(conn, variant_id: int) -> bool:
 
 # ── the comparison ───────────────────────────────────────────────────────────
 
+# A close read from price history: polymarket.com's (pm_close) or, since db/092,
+# Polymarket US's (lab_strategy_runner.fill_closes_us).
+CLOSE_SOURCES = frozenset({"prices_history_1m", "pmus_history_1m"})
+
+
 def arm_stats(rows: list[dict]) -> dict:
     """An arm's record from its 'entered' rows (ask, won, close_price,
     close_source). 1u flat at the ask. Pure.
@@ -139,7 +144,7 @@ def arm_stats(rows: list[dict]) -> dict:
     settled = [r for r in rows if r.get("won") is not None and r.get("ask")]
     pnl = sum((1 / float(r["ask"]) - 1) if r["won"] else -1.0 for r in settled)
     clvs = [float(r["close_price"]) / float(r["ask"]) - 1 for r in rows
-            if r.get("close_source") == "prices_history_1m" and r.get("close_price") and r.get("ask")]
+            if r.get("close_source") in CLOSE_SOURCES and r.get("close_price") and r.get("ask")]
     out = {"entries": len(rows), "settled": len(settled),
            "wins": sum(1 for r in settled if r["won"]),
            "pnl": round(pnl, 3), "roi": round(pnl / len(settled), 4) if settled else None,

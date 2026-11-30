@@ -22,12 +22,45 @@ dropping odds, the insights articles and the Wallet tab all left on 2026-10-28 f
 that reason; their URLs redirect (`site/next.config.mjs`), their code is in git, and
 the articles are in `docs/insights/`.
 
-⚠️ **Agents paper-trade.** Practice bets of 1 unit at real Polymarket prices, settled
-on the real result. Nothing in this repo places a real order for a user. "Makes
-money for the user" is the goal the product is built towards, not a claim it may
-make: real-money execution is not built, and building it is a decision for the
-operator (custody, venue access — Polymarket is blocked in Portugal, Kalshi's
-availability is unverified — and regulation).
+⚠️ **Agents paper-trade.** Practice bets of 1 unit at real Polymarket US prices, taker
+fee included, settled on the real result. Nothing in this repo places a real order for
+a user. "Makes money for the user" is the goal the product is built towards, not a
+claim it may make: real-money execution is not built, and building it is a decision
+for the operator (custody, venue access — trading on Polymarket US needs a KYC'd US
+account; polymarket.com is blocked in Portugal — and regulation).
+
+## The market: Polymarket US (since 2026-11-30, by the operator's direction)
+
+The product's target market is the US, so the agents people build trade **Polymarket
+US**, a CFTC-regulated exchange separate from polymarket.com: its own book, prices,
+leagues and fees. `agent/pm_us.py` is the ONE place that talks to it.
+
+- **Reading needs no key.** `https://gateway.polymarket.us` (markets, events, books,
+  settlement, price history) is public, 25 requests/s per IP, and answers from
+  Portugal. Trading and the WebSockets (`api.polymarket.us`) need a KYC'd US account;
+  this project paper-trades, so it never goes there. ⚠️ Cloudflare answers a burst
+  with a **plain-text** 429 ("error code: 1015"), not JSON.
+- **A market is a slug with a long and a short side**, not a token. 1X2 is three
+  markets `atc-<league>-<home>-<away>-<date>-{<home>|draw|<away>}`; Over/Under 2.5 is
+  `tsc-…-2pt5`, Over = long, Under = short. A first-half winner market has the same
+  `atc-` prefix: families come from `sportsMarketType`, never the slug or the text.
+  The book is the long side's; the short is its mirror (ask = 1 − long bid).
+  Settlement is the long side's price, 1 or 0; a 404 means not settled yet.
+- **The league is the event's series slug** (`epl-2025`, `efl1`, `srb`…), one per Lab
+  league in `PM_US_LEAGUES`, each checked against a real fixture title.
+- **Fee:** API takers pay `0.0695 × contracts × p(1−p)`; from 2026-11-21 to
+  2026-12-31 (ET) 70% comes back, so `pm_us.fee_rate()` is 0.02085 until
+  2027-01-01 05:00 UTC and 0.0695 after. Move `API_REBATE_ENDS` if they extend it. The
+  rate a trade paid is kept on it (`paper_trades.fee_rate`), and `entry_odds` is net
+  of it, so the payout is too.
+- **What happened before is kept, marked.** Every row from before db/092 is
+  `venue = 'polymarket'` (polymarket.com); new ones are `'polymarket_us'`. The open
+  ones settle where they were placed. The agent page shows the two apart ("Where it
+  traded"); the tiles, the curve and the Marketplace count both.
+- **The operator's own agents stay on polymarket.com** (Gamma + CLOB) and move one at
+  a time. `agent/pm_com_board.py` keeps the polymarket.com board helpers the Lab used
+  to have, for `close_maker_agent.py`. The live poll (`pressure_agent.py`) reads both
+  boards: polymarket.com for the operator's arms, Polymarket US for users' live rules.
 
 ---
 
@@ -58,10 +91,11 @@ This pipeline IS the product. Each step, and where it lives:
    demoted to "Deploy anyway" and "Change the idea" takes the primary button.
 7. **It runs.** `agent/lab_strategy_runner.py` every 5 minutes for pre-match specs,
    `agent/lab_inplay_runner.py` on the pressure poll for live rules. One paper bet of
-   1 unit per fixture, settled on the CLOB `winner` flag of the token bought.
+   1 unit per fixture on Polymarket US, at the ask plus the API taker fee, settled on
+   the market's settlement for the side bought.
    Every pre-match fixture an agent looks at in its own universe, entered or skipped,
    is one row of `lab_decisions` (db/087): why, at what price, and after kick-off
-   where Polymarket closed and whether that leg won. The settle job also gives the
+   where Polymarket US closed and whether that leg won. The settle job also gives the
    agents' own trades `pm_clv`. This is step 1 of agents that review their own record
    (look → propose a variation → test it in shadow → promote on evidence).
    Step 2: **shadow variants** (`lab_variants`, db/088, `agent/lab_variants.py`). A
@@ -80,15 +114,17 @@ This pipeline IS the product. Each step, and where it lives:
 
 | kind | markets | conditions | leagues |
 |---|---|---|---|
-| **Pre-match** (`lib/backtest.ts`) | 1X2, Over/Under 2.5 | odds band, favourite/underdog, a named team, rest days, its last game (result and margin), runs (won, unbeaten, lost, winless, up to 10), points in the last 5 overall and at this end, goals scored, conceded and total in the last 5, seasons. On the home or away team, or on "the team" at either end and its opponent (`flatLegs`) | the 33 in `LEAGUES`; Over/Under on 22, because the 11 in `NO_OU_LEAGUES` hold a 1X2 close and nothing else |
-| **Live rule** (`lib/inplaySpec.ts`) | a team to win, the draw, one more goal | team, kick-off odds, minute window, score, pressure, price; exit: hold, sell after a goal, sell at a minute | any fixture on the pressure poll, or named leagues |
+| **Pre-match** (`lib/backtest.ts`) | 1X2, Over/Under 2.5 | odds band, favourite/underdog, a named team, rest days, its last game (result and margin), runs (won, unbeaten, lost, winless, up to 10), points in the last 5 overall and at this end, goals scored, conceded and total in the last 5, seasons. On the home or away team, or on "the team" at either end and its opponent (`flatLegs`) | the 29 in `LEAGUES`, which are the ones Polymarket US lists; Over/Under on 19, because the 10 in `NO_OU_LEAGUES` hold a 1X2 close and nothing else |
+| **Live rule** (`lib/inplaySpec.ts`) | a team to win, the draw, one more goal | team, kick-off odds, minute window, score, pressure, price; exit: hold, sell after a goal, sell at a minute | any fixture on the pressure poll that Polymarket US lists, or named leagues |
 | **Backtest only** | NBA moneyline, spread, total | 2014-15 → 2021-22, consensus close | cannot deploy: no NBA boards here |
 
-A league joins `LEAGUES`, `PM_COMPETITIONS`, `ESPN_CODE` and the list in
-`refresh_bt_features` together, or "all leagues" counts bets the runner cannot place.
-Five leagues hold closes and stay out for that reason: `rou.1`, `sui.1`, `irl.1` and
-`fin.1` answer with a frozen season, `pol.1` with a 504 (2026-10-31). ⚠️ A 200 proves
-nothing: check `leagues[0].season.year`.
+A league joins or leaves `LEAGUES`, `PM_US_LEAGUES` (`agent/pm_us.py`), `ESPN_CODE`
+and the list in `refresh_bt_features` (latest: db/093) together, or "all leagues" counts
+bets the runner cannot place. Out for that reason: Scottish Championship, League One
+and Two and the Danish Superliga, which Polymarket US does not list (2026-11-30; its
+`sld` "Superliga" comes in the day a fixture proves it is Denmark's); and `rou.1`,
+`sui.1`, `irl.1` and `fin.1`, which answer ESPN with a frozen season, `pol.1` with a 504
+(2026-10-31). ⚠️ A 200 proves nothing: check `leagues[0].season.year`.
 
 Not possible yet, and the model says so: other sports live, corners, cards, BTTS,
 handicaps, half-time markets pre-match, other goal lines, league-table position, cups and
@@ -112,8 +148,9 @@ Each of these is a way a live trade silently stops being the rule the user teste
 
 - Trade a competition the backtest never saw, or enter earlier than 45 minutes
   before kick-off (the backtest bought at the close). That includes Over/Under in the
-  11 leagues whose history holds no Over/Under price (`NO_OU_HISTORY`), although
-  Polymarket lists the market there.
+  10 leagues whose history holds no Over/Under price (`NO_OU_HISTORY`), although
+  Polymarket US lists the market there.
+- Leave the taker fee out of the price, or buy the first-half market for the match.
 - Trust Polymarket's title order for home and away. Anything that names a side needs
   ESPN to confirm it, or the fixture is skipped: a side error inverts the bet.
 - Buy into a broken book: spread > 5pp or under $50 of ask depth.
@@ -383,7 +420,8 @@ We have both Pinnacle opening and closing odds, so CLV is measurable now:
 
 ## Sources
 
-- Polymarket Gamma + CLOB: https://docs.polymarket.com/ (⚠️ read the Gamma traps in `docs/research_log.md`)
+- Polymarket US (the agents' market): https://docs.polymarket.us/ (index: `/llms.txt`), gateway `https://gateway.polymarket.us`
+- polymarket.com Gamma + CLOB (the operator's agents): https://docs.polymarket.com/ (⚠️ read the Gamma traps in `docs/research_log.md`)
 - ESPN public site API (no key, no custom User-Agent)
 - Football-Data.co.uk: https://www.football-data.co.uk/
 - Supabase: https://supabase.com/docs · Anthropic: https://docs.anthropic.com

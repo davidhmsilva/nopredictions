@@ -24,7 +24,7 @@ export interface InplaySpec {
   /** Whose win is bought, and whose score / pressure / kick-off price the
    *  conditions read. Required for 'win' and for every team-relative field. */
   team: InplayTeam | null
-  /** That team's odds at kick-off: Polymarket's raw "Will <team> win?" price,
+  /** That team's odds at kick-off: Polymarket US's raw "Will <team> win?" price,
    *  the last read before the ball is kicked. */
   ko_odds_min: number | null
   ko_odds_max: number | null

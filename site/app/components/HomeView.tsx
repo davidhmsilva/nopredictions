@@ -30,7 +30,7 @@ const STEPS = [
   { title: 'Describe your idea', body: 'In your own words, the way you would tell a friend.' },
   { title: 'The AI writes the strategy', body: 'It asks what your idea leaves open, then sets exact rules: what to back, when, where, at what price.' },
   { title: 'See what it would have made', body: 'Replayed over 14 years of real odds, with how sure the result is.' },
-  { title: 'Deploy your agent', body: 'It bets every game that fits, at Polymarket’s real price, and you watch its record build.' },
+  { title: 'Deploy your agent', body: 'It bets every game that fits, at Polymarket US’s real price, and you watch its record build.' },
 ]
 
 /** `initial` is null when the server got no answer in time; the browser then
@@ -158,7 +158,7 @@ export function HomeView({ initial }: { initial: AgentSummary[] | null }) {
 
       <p className="np-note hm-honest">
         <strong>Paper trading, for now.</strong> Agents place practice bets of 1 unit at real
-        Polymarket prices and settle them on the real result, so every record is real and no money
+        Polymarket US prices, trading fee included, and settle them on the real result, so every record is real and no money
         is at stake. Nothing here is a tip, and a backtest is not a promise.
       </p>
     </div>

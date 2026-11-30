@@ -1,0 +1,194 @@
+{
+ "id": "305246",
+ "slug": "sercb-lat-gro-2026-11-30",
+ "title": "Latina Calcio vs. US Grosseto",
+ "startDate": "2026-11-30T19:30:00Z",
+ "startTime": "2026-11-30T19:30:00Z",
+ "seriesSlug": "sercb",
+ "period": "2H",
+ "score": "4-0",
+ "elapsed": "65'",
+ "live": true,
+ "ended": false,
+ "closed": false,
+ "active": true,
+ "gameId": null,
+ "fixtureId": "",
+ "teams": [
+  {
+   "id": 36378,
+   "name": "Latina Calcio",
+   "abbreviation": "lat",
+   "league": "sercb",
+   "ordering": null,
+   "alias": "Latina Calcio",
+   "safeName": "Latina Calcio",
+   "providerId": null
+  },
+  {
+   "id": 36374,
+   "name": "US Grosseto",
+   "abbreviation": "gro",
+   "league": "sercb",
+   "ordering": null,
+   "alias": "US Grosseto",
+   "safeName": "US Grosseto",
+   "providerId": null
+  }
+ ],
+ "markets": [
+  {
+   "id": "2858160",
+   "slug": "atc-sercb-lat-gro-2026-11-30-lat",
+   "question": "Will Latina Calcio win against US Grosseto in the Serie C Girone B match scheduled for Nov 30, 2026?",
+   "sportsMarketType": "soccer_team_full_time_winner",
+   "marketType": "drawable_outcome",
+   "active": true,
+   "closed": false,
+   "feeCoefficient": 0.11,
+   "outcomes": "[\"Yes\",\"No\"]",
+   "outcomePrices": "[\"0.9900\"]",
+   "gameStartTime": "2026-11-30T19:30:00Z",
+   "status": "MARKET_STATUS_OPEN",
+   "marketSides": [
+    {
+     "id": "5715682",
+     "identifier": "atc-sercb-lat-gro-2026-11-30-lat",
+     "description": "Yes",
+     "price": null,
+     "long": true,
+     "teamId": 36378,
+     "quote": null,
+     "tradable": true,
+     "team": {
+      "id": 36378,
+      "name": "Latina Calcio",
+      "abbreviation": "lat",
+      "league": "sercb",
+      "ordering": "home",
+      "alias": "Latina Calcio",
+      "safeName": "Latina Calcio"
+     }
+    },
+    {
+     "id": "5715683",
+     "identifier": "atc-sercb-lat-gro-2026-11-30-lat",
+     "description": "No",
+     "price": "0.9900",
+     "long": false,
+     "teamId": 36378,
+     "quote": {
+      "value": "0.01",
+      "currency": "USD"
+     },
+     "tradable": true,
+     "team": {
+      "id": 36378,
+      "name": "Latina Calcio",
+      "abbreviation": "lat",
+      "league": "sercb",
+      "ordering": "away",
+      "alias": "Latina Calcio",
+      "safeName": "Latina Calcio"
+     }
+    }
+   ]
+  },
+  {
+   "id": "2858161",
+   "slug": "atc-sercb-lat-gro-2026-11-30-draw",
+   "question": "Will the Serie C Girone B match Latina Calcio vs US Grosseto scheduled for Nov 30, 2026 end in a draw?",
+   "sportsMarketType": "soccer_team_full_time_winner",
+   "marketType": "drawable_outcome",
+   "active": true,
+   "closed": false,
+   "feeCoefficient": 0.11,
+   "outcomes": "[\"Yes\",\"No\"]",
+   "outcomePrices": "[\"0.0200\"]",
+   "gameStartTime": "2026-11-30T19:30:00Z",
+   "status": "MARKET_STATUS_OPEN",
+   "marketSides": [
+    {
+     "id": "5715684",
+     "identifier": "atc-sercb-lat-gro-2026-11-30-draw",
+     "description": "Yes",
+     "price": "0.0200",
+     "long": true,
+     "teamId": null,
+     "quote": {
+      "value": "0.0200",
+      "currency": "USD"
+     },
+     "tradable": true
+    },
+    {
+     "id": "5715685",
+     "identifier": "atc-sercb-lat-gro-2026-11-30-draw",
+     "description": "No",
+     "price": null,
+     "long": false,
+     "teamId": null,
+     "quote": null,
+     "tradable": true
+    }
+   ]
+  },
+  {
+   "id": "2858162",
+   "slug": "atc-sercb-lat-gro-2026-11-30-gro",
+   "question": "Will US Grosseto win against Latina Calcio in the Serie C Girone B match scheduled for Nov 30, 2026?",
+   "sportsMarketType": "soccer_team_full_time_winner",
+   "marketType": "drawable_outcome",
+   "active": true,
+   "closed": false,
+   "feeCoefficient": 0.11,
+   "outcomes": "[\"Yes\",\"No\"]",
+   "outcomePrices": "[\"0.0100\"]",
+   "gameStartTime": "2026-11-30T19:30:00Z",
+   "status": "MARKET_STATUS_OPEN",
+   "marketSides": [
+    {
+     "id": "5715686",
+     "identifier": "atc-sercb-lat-gro-2026-11-30-gro",
+     "description": "Yes",
+     "price": "0.0100",
+     "long": true,
+     "teamId": 36374,
+     "quote": {
+      "value": "0.0100",
+      "currency": "USD"
+     },
+     "tradable": true,
+     "team": {
+      "id": 36374,
+      "name": "US Grosseto",
+      "abbreviation": "gro",
+      "league": "sercb",
+      "ordering": "home",
+      "alias": "US Grosseto",
+      "safeName": "US Grosseto"
+     }
+    },
+    {
+     "id": "5715687",
+     "identifier": "atc-sercb-lat-gro-2026-11-30-gro",
+     "description": "No",
+     "price": null,
+     "long": false,
+     "teamId": 36374,
+     "quote": null,
+     "tradable": true,
+     "team": {
+      "id": 36374,
+      "name": "US Grosseto",
+      "abbreviation": "gro",
+      "league": "sercb",
+      "ordering": "away",
+      "alias": "US Grosseto",
+      "safeName": "US Grosseto"
+     }
+    }
+   ]
+  }
+ ]
+}

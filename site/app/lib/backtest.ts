@@ -3,7 +3,11 @@
 
 import { z } from 'zod'
 
-// Leagues actually present in bt_features (have Pinnacle closing odds).
+// Leagues actually present in bt_features (have Pinnacle closing odds), and exactly the
+// ones Polymarket US lists, where agents trade (agent/pm_us.py PM_US_LEAGUES, db/093).
+// Scottish Championship, League One and Two and the Danish Superliga left on 2026-11-30:
+// Polymarket US lists no market in them, so a test counting them would count bets no
+// agent can place.
 export const LEAGUES = [
   { code: 'ENG-PR', name: 'Premier League', country: 'England', tier: 1 },
   { code: 'ENG-CH', name: 'Championship', country: 'England', tier: 2 },
@@ -24,9 +28,6 @@ export const LEAGUES = [
   { code: 'TUR-SL', name: 'Süper Lig', country: 'Turkey', tier: 1 },
   { code: 'GRE-SL', name: 'Super League', country: 'Greece', tier: 1 },
   { code: 'SCO-PR', name: 'Scottish Premiership', country: 'Scotland', tier: 1 },
-  { code: 'SCO-CH', name: 'Scottish Championship', country: 'Scotland', tier: 2 },
-  { code: 'SCO-L1', name: 'Scottish League One', country: 'Scotland', tier: 3 },
-  { code: 'SCO-L2', name: 'Scottish League Two', country: 'Scotland', tier: 4 },
   { code: 'USA-MLS', name: 'MLS', country: 'USA', tier: 1 },
   { code: 'ARG-PD', name: 'Argentine Primera División', country: 'Argentina', tier: 1 },
   { code: 'BRA-SA', name: 'Brasileirão', country: 'Brazil', tier: 1 },
@@ -36,7 +37,6 @@ export const LEAGUES = [
   { code: 'NOR-EL', name: 'Eliteserien', country: 'Norway', tier: 1 },
   { code: 'RUS-PL', name: 'Russian Premier League', country: 'Russia', tier: 1 },
   { code: 'CHN-CSL', name: 'Chinese Super League', country: 'China', tier: 1 },
-  { code: 'DEN-SL', name: 'Danish Superliga', country: 'Denmark', tier: 1 },
   { code: 'AUT-BL', name: 'Austrian Bundesliga', country: 'Austria', tier: 1 },
 ] as const
 
@@ -48,7 +48,7 @@ export const LEAGUE_CODES = new Set<string>(LEAGUES.map(l => l.code))
 // NO_OU_HISTORY in agent/lab_strategy_runner.py.
 export const NO_OU_LEAGUES = new Set<string>([
   'USA-MLS', 'ARG-PD', 'BRA-SA', 'MEX-LMX', 'JPN-J1', 'SWE-AL', 'NOR-EL', 'RUS-PL',
-  'CHN-CSL', 'DEN-SL', 'AUT-BL',
+  'CHN-CSL', 'AUT-BL',
 ])
 
 export function noOuHistory(spec: { market: string; leagues?: readonly string[] | null }): boolean {

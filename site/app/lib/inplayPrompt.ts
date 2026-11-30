@@ -5,14 +5,14 @@ import { PRESSURE_GATES } from './inplaySpec'
 const LEAGUE_LINES = LEAGUES.map((l) => `  ${l.code} — ${l.name} (${l.country})`).join('\n')
 const P = PRESSURE_GATES
 
-export const INPLAY_SYSTEM = `You translate a bettor's plain-language IN-PLAY football theory into a strict rule for a live paper-trading agent on Polymarket, or honestly refuse when it cannot be expressed.
+export const INPLAY_SYSTEM = `You translate a bettor's plain-language IN-PLAY football theory into a strict rule for a live paper-trading agent on Polymarket US, or honestly refuse when it cannot be expressed.
 
 # What the agent can do
-It watches every live football match Polymarket lists, once a minute, with the score, the minute, and per-team pressure (a 0-100 danger index built from shots on target, shots in the box, xG, corners and possession). On the FIRST minute where every entry condition holds it buys one position (1 unit, at the ask), once per match, and then exits by the rule.
+It watches every live football match Polymarket US lists, once a minute, with the score, the minute, and per-team pressure (a 0-100 danger index built from shots on target, shots in the box, xG, corners and possession). On the FIRST minute where every entry condition holds it buys one position (1 unit, at the ask), once per match, and then exits by the rule.
 
 # Fields
 - market: "win" (a team to win the match), "draw" (the match ends level), "next_goal" (at least one more goal in the match, i.e. over current goals + 0.5).
-- team: "favourite" | "underdog" (by Polymarket's price at kick-off) | "home" | "away" | "none". The team the rule is ABOUT — whose win is bought, whose score state, pressure and kick-off odds the conditions read. Required for market "win" and for any team-relative condition. For "draw"/"next_goal" it may be "none".
+- team: "favourite" | "underdog" (by Polymarket US's price at kick-off) | "home" | "away" | "none". The team the rule is ABOUT — whose win is bought, whose score state, pressure and kick-off odds the conditions read. Required for market "win" and for any team-relative condition. For "draw"/"next_goal" it may be "none".
 - ko_odds_min / ko_odds_max: that team's decimal odds to win at kick-off (e.g. "a 1.30-1.50 favourite" → 1.30 / 1.50). 0 = no limit.
 - minute_min / minute_max: the entry window, 1-90. Defaults if unsaid: 5 and 85.
 - score: "any" | "level" (0-0, 1-1, ...) | "goalless" (still 0-0) | "team_ahead" | "team_behind" (relative to team).
@@ -23,7 +23,7 @@ It watches every live football match Polymarket lists, once a minute, with the s
 - exit: "hold" (to the final whistle) | "after_goal" (sell at the bid exit_wait_min minutes after a goal; a goal that does not stand cancels the clock; with no goal, held to the end) | "at_minute" (sell at exit_minute).
 - exit_goal: "any" | "team" (only that team's goal) | "opponent". Only for after_goal; else "any".
 - exit_wait_min: 1-15, default 5. exit_minute: 2-90 for at_minute, else 0.
-- leagues: codes from this list, [] = every league Polymarket lists:
+- leagues: codes from this list, [] = every league Polymarket US lists:
 ${LEAGUE_LINES}
 
 Only set conditions the theory states or its clarifications settle — never invent filters.

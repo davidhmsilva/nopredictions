@@ -232,7 +232,7 @@ export function describeSpec(s: Spec, odds: (decimal: number) => string): Strate
 
   const how = nba
     ? 'Backtest only for now: there are no NBA games for an agent to trade on this rule yet.'
-    : 'One paper bet of 1 unit per game, on Polymarket, in the 45 minutes before kick-off, at the price on offer.'
+    : 'One paper bet of 1 unit per game, on Polymarket US, in the 45 minutes before kick-off, at the price on offer plus its trading fee.'
 
   return { bet: bet(s), when, where, how }
 }
