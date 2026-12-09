@@ -71,8 +71,32 @@ games (2,000 resamples).
     paper trades with a small daily cap and the weekly review decides.
   * point below 0: the arm runs in shadow (measured, never booked).
 
+H-ALL-MARKETS (written 2026-12-09, after H-EXACT-SCORE's verdict, before any
+outcome of this test was read). The operator's correction: a prediction is not
+a bet on one cell. Grok read the teams (form, absences, the ground); and once a
+game is predicted, any of its markets can be bet, whichever pays best against
+the predicted probability.
+
+Three predictors of the score distribution, same games, same entry snapshot:
+  MARKET  M0 above (the game's own 1X2 and O/U 2.5).
+  FORM    prediction_form.py: Dixon-Coles on the league's results in
+          `matches`, half-life 90 days, fitted on results before the Monday
+          of the kick-off week (the live agent refits daily); both teams with 8+ league games in the year; the game matched
+          to its result row by fixture_match (never a substring).
+  BLEND   goals expected = geometric mean of MARKET's and FORM's, 50/50;
+          rho from MARKET.
+Markets: both outcomes of every market the distribution prices: the result
+(three Yes/No), totals and team totals and handicaps at half lines, both teams
+to score, exact score. Price 0.02-0.95, the same book gate and fee.
+Arm BEST(t): per game, the single outcome with the highest r, if r >= t;
+t = 3% (primary), 5%, 10%. Read on the games FORM can predict, for all three
+predictors, and MARKET also on every game. Same split, same verdict rules.
+Secondary, no claim: BEST by market kind; each predictor's log loss on the
+result, goals and BTTS markets against the market's own mid.
+
     python prediction_backtest.py extract --data DIR --out FILE   # on the server
-    python prediction_backtest.py report  --games FILE            # the verdict
+    python prediction_backtest.py report  --games FILE            # H-EXACT-SCORE
+    python prediction_backtest.py allmarkets --games FILE         # H-ALL-MARKETS (needs DATABASE_URL)
 """
 from __future__ import annotations
 
@@ -366,6 +390,102 @@ def report(path: str) -> None:
         print(f"  log loss {k}: {np.mean(v):.5f} (n={len(v)})")
 
 
+def allmarkets(path: str) -> None:
+    import numpy as np
+    import psycopg2
+    sys.path.insert(0, AGENT)
+    import prediction as pdx
+    import prediction_form as pf
+
+    conn = psycopg2.connect(os.environ["DATABASE_URL"].replace(":5432/", ":6543/"))
+    try:
+        with conn.cursor() as cur:
+            cur.execute("BEGIN READ ONLY")
+        rows_db = pf.load_results(conn)
+        conn.rollback()
+    finally:
+        conn.close()
+    idx, fm = pf.ResultIndex(rows_db), pf.FormModels(rows_db)
+    games = load_games(path)
+    out, stats = [], defaultdict(int)
+    ll = defaultdict(list)
+    for k, g in enumerate(games):
+        ko = _ts(g["kickoff"])
+        mks = [as_market(mk, "entry") for mk in g["markets"]]
+        pred = pdx.predict(g["group"], mks)
+        if pred.get("skip"):
+            continue
+        stats["market"] += 1
+        preds = {"market": pred}
+        hit = idx.match(g["group"], ko)
+        if hit:
+            stats["matched"] += 1
+            lam_f = fm.lambdas(hit[0], hit[1], pf.week_of(ko))
+            if lam_f:
+                stats["form"] += 1
+                preds["form"] = pf.with_matrix(pred, *lam_f)
+                preds["blend"] = pf.with_matrix(pred, *pf.blend((pred["la"], pred["lb"], pred["rho"]), lam_f, 0.5))
+        half = "test" if ko >= TEST_FROM else "disc"
+        has_form = "form" in preds
+        for name, p in preds.items():
+            for sd in pdx.price_all(p, mks):
+                if sd["winner"] is None:
+                    continue
+                won = sd["winner"] == sd["outcome"]
+                if has_form and sd["outcome"] == 0 and sd["kind"] in ("result", "goals", "btts"):
+                    bk = next((x["book"] for x in mks if x["cid"] == sd["cid"]), None)
+                    mid = pdx.mid(bk, 0.04)
+                    if mid is not None:
+                        y = 1.0 if won else 0.0
+                        for nm, q in ((name, sd["q"]), ("book mid", mid)):
+                            if nm == "book mid" and name != "market":
+                                continue
+                            q = min(max(q, 0.005), 0.995)
+                            ll[(half, sd["kind"], nm)].append(-(y * np.log(q) + (1 - y) * np.log(1 - q)))
+                if not sd["gate"] or not 0.02 <= sd["ask"] <= 0.95:
+                    continue
+                out.append({"model": name, "game": g["group"] + g["kickoff"], "half": half, "form": has_form,
+                            "kind": sd["kind"], "label": sd["label"], "r": sd["r"], "won": won,
+                            "pl": (1 / sd["cost"] - 1) if won else -1.0})
+        if k % 1000 == 0:
+            print(f"  {k}/{len(games)} {dict(stats)}", flush=True)
+    print(f"games fitted from the market {stats['market']}, matched to a result {stats['matched']}, "
+          f"form-predicted {stats['form']}")
+
+    def best(sub, t):
+        by = {}
+        for r in sub:
+            if r["r"] >= t and (r["game"] not in by or r["r"] > by[r["game"]]["r"]):
+                by[r["game"]] = r
+        return list(by.values())
+
+    def line(name, picks):
+        for half in ("disc", "test"):
+            s = [r for r in picks if r["half"] == half]
+            if not s:
+                print(f"  {name:34s} {half}: none")
+                continue
+            m, lo, hi = boot([r["pl"] for r in s], [r["game"] for r in s])
+            print(f"  {name:34s} {half}: n={len(s):5d} yield {m*100:+6.2f}% [{lo*100:+6.2f}, {hi*100:+6.2f}]"
+                  f"  won {sum(r['won'] for r in s)}")
+
+    print("\nPRIMARY: BEST(3%) on the games FORM can predict")
+    for name in ("market", "form", "blend"):
+        line(f"BEST3 {name}", best([r for r in out if r["model"] == name and r["form"]], 0.03))
+    print("\nSECONDARY (no claim)")
+    line("BEST3 market, every game", best([r for r in out if r["model"] == "market"], 0.03))
+    for t in (0.05, 0.10):
+        for name in ("market", "form", "blend"):
+            line(f"BEST{int(t*100)} {name}", best([r for r in out if r["model"] == name and r["form"]], t))
+    for kind in ("result", "goals", "btts", "team_goals", "handicap", "score"):
+        for name in ("market", "form", "blend"):
+            line(f"BEST3 {name} {kind}", best([r for r in out if r["model"] == name and r["form"]
+                                               and r["kind"] == kind], 0.03))
+    print("\nLOG LOSS, outcome 0 of result / goals / btts markets, games FORM predicts")
+    for key in sorted(ll):
+        print(f"  {key}: {np.mean(ll[key]):.5f} (n={len(ll[key])})")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -374,9 +494,13 @@ def main() -> None:
     e.add_argument("--out", required=True)
     r = sub.add_parser("report")
     r.add_argument("--games", required=True)
+    am = sub.add_parser("allmarkets")
+    am.add_argument("--games", required=True)
     a = ap.parse_args()
     if a.cmd == "extract":
         extract(a.data, a.out)
+    elif a.cmd == "allmarkets":
+        allmarkets(a.games)
     else:
         report(a.games)
 

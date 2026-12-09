@@ -278,9 +278,123 @@ def predict(group: str, markets: list[dict], model: str = "M0", calib: Optional[
     hx, hy = ranked[0]
     p = {"a": float(m[MARG > 0].sum()), "d": float(m[MARG == 0].sum()), "b": float(m[MARG < 0].sum())}
     call = max(p, key=p.get)
-    return {"teams": [a, b], "la": la, "lb": lb, "rho": rho, "rmse": rmse, "model": model,
+    return {"teams": [a, b], "la": la, "lb": lb, "rho": rho, "rmse": rmse, "model": model, "matrix": m,
+            "listed_mass": listed_mass,
             "inputs": {"a": lines["a"], "d": lines["d"], "b": lines["b"],
                        "over25": lines["overs"][2.5]},
             "p": p, "call": {"a": a, "d": "Draw", "b": b}[call],
             "headline": f"{a} {hx}-{hy} {b}", "headline_score": [int(hx), int(hy)],
             "headline_q": float(m[hx, hy]), "cells": cells}
+
+
+# ── every market of the game, from one score distribution ───────────────────
+#
+# A prediction is a probability for every score. Every market Polymarket lists
+# on the game is a sum of scores, so each one gets a probability from the same
+# distribution, and the agent can bet whichever pays best against it: the
+# result, a goal line, both teams to score, a team's goals, a handicap or the
+# exact score. Half lines only: a whole line can push (stake back), which this
+# pricing does not model.
+
+SPREAD_Q = re.compile(r"^Spread: (.+) \(([+-]?\d+(?:\.\d+)?)\)$")
+
+
+def _half(line) -> Optional[float]:
+    try:
+        x = float(line)
+    except (TypeError, ValueError):
+        return None
+    return x if abs((x % 1.0) - 0.5) < 1e-9 else None
+
+
+def outcome0_prob(m: np.ndarray, a: str, b: str, mk: dict, listed_mass: Optional[float] = None
+                  ) -> Optional[tuple[float, str, str]]:
+    """(probability that the market's FIRST outcome happens, a label for each
+    of its two outcomes joined by '|', the market kind), or None for a market
+    this pricing does not read. Names are matched exactly, never by substring."""
+    fam, q, outs = mk.get("family"), mk.get("question") or "", mk.get("outcomes") or []
+    if len(outs) != 2:
+        return None
+    if fam == "moneyline" and outs[0] == "Yes":
+        w, dq = WIN_Q.match(q), DRAW_Q.match(q)
+        if w and w.group(1) == a:
+            return float(m[MARG > 0].sum()), f"{a} to win|{a} not to win", "result"
+        if w and w.group(1) == b:
+            return float(m[MARG < 0].sum()), f"{b} to win|{b} not to win", "result"
+        if dq and dq.group(1) == f"{a} vs. {b}":
+            return float(m[MARG == 0].sum()), "Draw|No draw", "result"
+        return None
+    if fam == "totals":
+        line = _half(mk.get("line"))
+        if line is None or set(outs) != {"Over", "Under"} or q != f"{a} vs. {b}: O/U {line:g}":
+            return None
+        p_over = float(m[TOT > line].sum())
+        lab = f"Over {line:g}|Under {line:g}" if outs[0] == "Over" else f"Under {line:g}|Over {line:g}"
+        return (p_over if outs[0] == "Over" else 1 - p_over), lab, "goals"
+    if fam == "both_teams_to_score":
+        if q != f"{a} vs. {b}: Both Teams to Score" or set(outs) != {"Yes", "No"}:
+            return None
+        p = float(m[1:, 1:].sum())
+        return (p if outs[0] == "Yes" else 1 - p), ("Both score|Not both score" if outs[0] == "Yes"
+                                                    else "Not both score|Both score"), "btts"
+    if fam == "soccer_team_totals":
+        line = _half(mk.get("line"))
+        head = f"{a} vs. {b}: "
+        if line is None or set(outs) != {"Over", "Under"} or not q.startswith(head):
+            return None
+        team, _, rest = q[len(head):].rpartition(" O/U ")
+        if rest != f"{line:g}" or team not in (a, b):
+            return None
+        goals = I if team == a else J
+        p_over = float(m[goals > line].sum())
+        lab = f"{team} over {line:g}|{team} under {line:g}"
+        if outs[0] != "Over":
+            lab = f"{team} under {line:g}|{team} over {line:g}"
+        return (p_over if outs[0] == "Over" else 1 - p_over), lab, "team_goals"
+    if fam == "spreads":
+        ms = SPREAD_Q.match(q)
+        if not ms:
+            return None
+        team, line = ms.group(1).strip(), _half(ms.group(2))
+        if line is None or team not in (a, b) or set(outs) != {a, b}:
+            return None
+        other = b if team == a else a
+        margin = MARG if team == a else -MARG
+        p_cover = float(m[margin + line > 0].sum())
+        lab = f"{team} {line:+g}|{other} {-line:+g}"
+        if outs[0] != team:
+            lab = f"{other} {-line:+g}|{team} {line:+g}"
+        return (p_cover if outs[0] == team else 1 - p_cover), lab, "handicap"
+    if fam == "soccer_exact_score" and outs[0] == "Yes":
+        if q == OTHER_Q:
+            if listed_mass is None:
+                return None
+            return max(0.0, 1.0 - listed_mass), "Any other score|Not any other score", "score"
+        xy = cell_of(a, b, q)
+        if xy is None or xy[0] > MAXG or xy[1] > MAXG:
+            return None
+        return float(m[xy]), f"{a} {xy[0]}-{xy[1]} {b}|Not {xy[0]}-{xy[1]}", "score"
+    return None
+
+
+def price_all(pred: dict, markets: list[dict]) -> list[dict]:
+    """Both outcomes of every market of the game the distribution can price:
+    {cid, kind, label, outcome (0 or 1), token, q, ask, cost, r, gate, winner}.
+    Outcome 0 is bought at its CLOB ask, outcome 1 at 1 − the outcome-0 bid."""
+    a, b = pred["teams"]
+    m = pred["matrix"]
+    out = []
+    for mk in markets:
+        got = outcome0_prob(m, a, b, mk, pred.get("listed_mass"))
+        if got is None:
+            continue
+        p0, labels, kind = got
+        lab0, lab1 = labels.split("|")
+        for k, (q, lab, side) in enumerate(((p0, lab0, "yes"), (1 - p0, lab1, "no"))):
+            px = price_side(mk.get("book"), side, q)
+            if px is None:
+                continue
+            out.append({"cid": mk["cid"], "kind": kind, "family": mk.get("family"), "label": lab,
+                        "outcome": k, "token": mk.get("tok0") if k == 0 else mk.get("tok1"),
+                        "question": mk.get("question"), **px, "winner": mk.get("winner")})
+    return out

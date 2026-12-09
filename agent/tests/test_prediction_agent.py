@@ -120,7 +120,70 @@ def test_an_arm_buys_its_cap_best_first_gated_only():
 def test_the_grok_arm_buys_the_most_likely_listed_score():
     p = pdx.predict(GROUP, game({**ALL, "1 - 1": (0.11, 0.12), "1 - 0": (0.10, 0.11), "2 - 1": (0.09, 0.10)}))
     got = pa.picks(pa.ARMS["headline"][1], p)
-    assert len(got) == 1 and got[0]["cell"]["rank"] == 1
+    top = next(c for c in p["cells"] if c["rank"] == 1)
+    assert len(got) == 1 and got[0]["cid"] == top["cid"] and got[0]["token"] == top["tok0"]
+    assert got[0]["title"] == f"{A} {top['label']} {B} — Yes"
+
+
+def _more(p_btts=(0.52, 0.53), p_o15=(0.74, 0.75), p_team=(0.60, 0.61), p_spread=(0.30, 0.31)):
+    return [
+        {"cid": "btts", "family": "both_teams_to_score", "question": f"{GROUP}: Both Teams to Score",
+         "outcomes": ["Yes", "No"], "book": book(*p_btts), "tok0": "btts-y", "tok1": "btts-n"},
+        {"cid": "o15", "family": "totals", "line": 1.5, "question": f"{GROUP}: O/U 1.5",
+         "outcomes": ["Over", "Under"], "book": book(*p_o15), "tok0": "o15-o", "tok1": "o15-u"},
+        {"cid": "o20", "family": "totals", "line": 2.0, "question": f"{GROUP}: O/U 2",
+         "outcomes": ["Over", "Under"], "book": book(0.6, 0.61), "tok0": "o20-o", "tok1": "o20-u"},
+        {"cid": "tA", "family": "soccer_team_totals", "line": 1.5, "question": f"{GROUP}: {A} O/U 1.5",
+         "outcomes": ["Over", "Under"], "book": book(*p_team), "tok0": "tA-o", "tok1": "tA-u"},
+        {"cid": "spA", "family": "spreads", "line": -1.5, "question": f"Spread: {A} (-1.5)",
+         "outcomes": [A, B], "book": book(*p_spread), "tok0": "spA-a", "tok1": "spA-b"},
+        {"cid": "bad", "family": "spreads", "line": -1.5, "question": "Spread: Barcelona (-1.5)",
+         "outcomes": ["Barcelona", B], "book": book(0.01, 0.02), "tok0": "bad-a", "tok1": "bad-b"},
+    ]
+
+
+def test_every_market_is_priced_from_the_same_scores():
+    mk = game(ALL) + _more()
+    p = pdx.predict(GROUP, mk)
+    m = p["matrix"]
+    tot = np.add.outer(np.arange(m.shape[0]), np.arange(m.shape[1]))
+    i = np.arange(m.shape[0])[:, None] + 0 * tot
+    j = np.arange(m.shape[1])[None, :] + 0 * tot
+    by = {(s["cid"], s["outcome"]): s for s in pdx.price_all(p, mk)}
+    assert abs(by[("o15", 0)]["q"] - m[tot > 1.5].sum()) < 1e-12
+    assert abs(by[("o15", 1)]["q"] - m[tot < 1.5].sum()) < 1e-12
+    assert abs(by[("btts", 0)]["q"] - m[1:, 1:].sum()) < 1e-12
+    assert abs(by[("tA", 0)]["q"] - m[i > 1.5].sum()) < 1e-12
+    assert abs(by[("spA", 0)]["q"] - m[i - j > 1.5].sum()) < 1e-12      # A wins by 2+
+    assert abs(by[("ou", 0)]["q"] - m[tot > 2.5].sum()) < 1e-12
+    assert by[("spA", 1)]["label"] == f"{B} +1.5"
+    assert by[("tA", 1)]["label"] == f"{A} under 1.5"
+    assert ("o20", 0) not in by                   # a whole line can push: not priced
+    assert ("bad", 0) not in by                   # a name that is not the game's own
+    assert abs(by[("spA", 1)]["ask"] - (1 - 0.30)) < 1e-9   # the second outcome at 1 - the first's bid
+
+
+def test_the_best_arm_takes_the_one_market_that_pays_most():
+    mk = game(ALL) + _more()
+    p = pdx.predict(GROUP, mk)
+    q = {(s["cid"], s["outcome"]): s["q"] for s in pdx.price_all(p, mk)}
+
+    def fair(x):                             # a 1pp book centred on the model: no value
+        return (round(x - 0.005, 4), round(x + 0.005, 4))
+    cells = {lab: fair(q[(lab, 0)]) for lab in ALL}
+    cheap = round(q[("btts", 0)] - 0.10, 2)  # Both score priced ~10pp under the model
+    mk = game(cells) + _more(p_btts=(cheap - 0.01, cheap), p_o15=fair(q[("o15", 0)]),
+                             p_team=fair(q[("tA", 0)]), p_spread=fair(q[("spA", 0)]))
+    p = pdx.predict(GROUP, mk)
+    params = pa.ARMS["best"][1]
+    got = pa.picks(params, p, mk)
+    assert len(got) == 1
+    assert got[0]["cid"] == "btts" and got[0]["side"] == "yes" and got[0]["token"] == "btts-y"
+    assert got[0]["price"]["r"] >= params["r_min"]
+    assert all(s["r"] <= got[0]["price"]["r"] + 1e-12 for s in pdx.price_all(p, mk)
+               if s["gate"] and params["px_min"] <= s["ask"] <= params["px_max"])
+    assert pa.picks({**params, "r_min": 5.0}, p, mk) == []
+    assert pa.picks({**params, "predictor": "form"}, p, mk) == []     # no form prediction, no bet
 
 
 def test_seeded_arms_start_in_shadow_with_their_variants():
@@ -198,3 +261,72 @@ def test_a_better_model_needs_to_win_on_games_it_never_saw():
     assert out["adopt"] and out["calib"]["shift"]["a"] > 0 > out["calib"]["shift"]["other"]
     few = rv.read_model(games[:100], {"version": 1, "calib": None}, NOW - timedelta(days=7))
     assert not few["adopt"]
+
+
+# ── the form prediction ──────────────────────────────────────────────────────
+
+import prediction_form as pf  # noqa: E402
+
+
+def _fit(recent=20):
+    return {"teams": ["1", "2", "3"], "attack": [0.2, -0.1, 0.0], "defense": [-0.2, 0.1, 0.0],
+            "home_adv": 0.25, "rho": -0.05,
+            "recent": {"1": recent, "2": recent, "3": 1},
+            "names": {"1": ["Arsenal", "Arsenal FC"], "2": ["Chelsea"], "3": ["Arsenal Women"]}}
+
+
+def test_live_form_reads_home_and_away_from_the_fit():
+    lh, la, rho = pf.lambdas_live(_fit(), "Arsenal FC", "Chelsea FC")
+    assert abs(lh - np.exp(0.2 + 0.1 + 0.25)) < 1e-9
+    assert abs(la - np.exp(-0.1 - 0.2)) < 1e-9
+    assert rho == -0.05
+    rev = pf.lambdas_live(_fit(), "Chelsea FC", "Arsenal FC")
+    assert rev[0] < lh and rev[1] > la                         # home advantage moved with the venue
+
+
+def test_live_form_refuses_what_it_cannot_read():
+    assert pf.lambdas_live(_fit(), "Arsenal FC", "Arsenal FC") is None      # one team twice
+    assert pf.lambdas_live(_fit(), "Arsenal FC", "Tottenham Hotspur") is None
+    assert pf.lambdas_live(_fit(recent=5), "Arsenal FC", "Chelsea FC") is None
+    assert pf.team_in(_fit(), "Arsenal Women") == "3"           # a squad marker is a different team
+
+
+def test_the_form_arm_bets_only_on_a_form_prediction():
+    mk = game(ALL)
+    p = pdx.predict(GROUP, mk)
+    form = pf.with_matrix(p, 2.5, 0.4, p["rho"])
+    assert abs(form["matrix"].sum() - 1) < 1e-9
+    assert pf.top_score(form["matrix"])[:2] in ((2, 0), (1, 0), (3, 0))
+    params = pa.ARMS["best_form"][1]
+    assert pa.picks(params, p, mk, {"market": p}) == []
+    got = pa.picks(params, p, mk, {"market": p, "form": form})
+    assert len(got) <= 1
+
+
+def test_a_game_outside_our_leagues_has_no_form():
+    g = {"slug": "x", "events": [{"slug": "x", "tags": [{"slug": "uefa-champions-league"}]}],
+         "kickoff": datetime(2026, 12, 9, 20, tzinfo=timezone.utc)}
+    more, note = pa.form_preds(g, pdx.predict(GROUP, game(ALL)), {})
+    assert more == {} and "skip" in note
+
+
+def test_the_review_scores_the_three_ways_of_predicting():
+    import prediction_review as pr
+    truth = (2.6, 0.5, 0.0)
+    rng = np.random.default_rng(3)
+    m = pdx.dc_matrix(*truth)
+    flat = m.flatten() / m.sum()
+    games = []
+    for k in range(300):
+        i = rng.choice(len(flat), p=flat)
+        x, y = divmod(int(i), m.shape[1])
+        games.append({"id": k, "kickoff": datetime(2026, 12, 1, tzinfo=timezone.utc),
+                      "result_label": f"{x}-{y}" if max(x, y) <= 3 else "other",
+                      "cells": [{"label": f"{a}-{b}", "kind": "a"} for a in range(4) for b in range(4)],
+                      "lambda_a": 1.3, "lambda_b": 1.2, "rho": 0.0,
+                      "inputs": {"form": {"la": truth[0], "lb": truth[1], "rho": 0.0,
+                                          "blend_la": 1.84, "blend_lb": 0.77}}})
+    r = pr.read_predictors(games, datetime(2026, 11, 1, tzinfo=timezone.utc))["all"]
+    assert r["games"] == 300
+    assert r["ll_form"] < r["ll_blend"] < r["ll_prices"]
+    assert r["form_lo90"] > 0

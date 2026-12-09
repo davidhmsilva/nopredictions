@@ -69,6 +69,7 @@ from scipy.optimize import minimize
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import db_txn  # noqa: E402
+import prediction as pdx  # noqa: E402
 
 log = logging.getLogger("prediction_review")
 
@@ -229,6 +230,56 @@ def read_predictions(games: list[dict], since: datetime) -> dict:
     return {"week": summ([g for g in games if g["kickoff"] >= since]), "all": summ(games)}
 
 
+def score_ll(la: float, lb: float, rho: float, result: str, listed: list[str]) -> Optional[float]:
+    """−log of the probability a score distribution gave the score that
+    happened; "other" is the mass off the listed cells."""
+    m = pdx.dc_matrix(la, lb, rho)
+    if result == "other":
+        cells = [tuple(int(v) for v in c.split("-")) for c in listed]
+        q = 1.0 - sum(m[x, y] for x, y in cells if x <= pdx.MAXG and y <= pdx.MAXG)
+    else:
+        try:
+            x, y = (int(v) for v in result.split("-"))
+        except ValueError:
+            return None
+        if x > pdx.MAXG or y > pdx.MAXG:
+            return None
+        q = m[x, y]
+    return -math.log(min(max(float(q), CLIP), 1 - CLIP))
+
+
+def read_predictors(games: list[dict], since: datetime) -> dict:
+    """The three ways of predicting, scored on the same games: the score that
+    happened, by log loss (lower is better). Prices = the fit to Polymarket's
+    1X2 and O/U 2.5; form = the teams' league results; blend = half each.
+    Only games the form model could read, so the three are comparable."""
+    def summ(gs):
+        rows = []
+        for g in gs:
+            f = (g.get("inputs") or {}).get("form") or {}
+            if "la" not in f or not g["result_label"] or g["result_label"] == "void":
+                continue
+            listed = [c["label"] for c in g["cells"] if c["kind"] != "other"]
+            ll = {"prices": score_ll(float(g["lambda_a"]), float(g["lambda_b"]), float(g["rho"]),
+                                     g["result_label"], listed),
+                  "form": score_ll(f["la"], f["lb"], f["rho"], g["result_label"], listed),
+                  "blend": score_ll(f["blend_la"], f["blend_lb"], float(g["rho"]), g["result_label"], listed)}
+            if None not in ll.values():
+                rows.append((g["id"], ll))
+        if not rows:
+            return {"games": 0}
+        gid = np.array([r[0] for r in rows])
+        out = {"games": len(rows)}
+        for k in ("prices", "form", "blend"):
+            out[f"ll_{k}"] = round(float(np.mean([r[1][k] for r in rows])), 5)
+        for k in ("form", "blend"):
+            d, lo, hi = game_boot(np.array([r[1]["prices"] - r[1][k] for r in rows]), gid)
+            out[f"{k}_beats_prices"] = round(d, 5)
+            out[f"{k}_lo90"], out[f"{k}_hi90"] = round(lo, 5), round(hi, 5)
+        return out
+    return {"week": summ([g for g in games if g["kickoff"] >= since]), "all": summ(games)}
+
+
 def read_model(games: list[dict], active: dict, since: datetime) -> dict:
     scored = [g for g in games if g["result_label"] and g["result_label"] != "void"]
     fit_g = [g for g in scored if g["kickoff"] < since]
@@ -315,7 +366,8 @@ def decide_arms(arms: list[dict], positions: list[dict], now: datetime) -> tuple
     return changes, recs
 
 
-def diary(pred: dict, model: dict, arms: list[dict], recs: dict, changes: list[dict]) -> str:
+def diary(pred: dict, model: dict, arms: list[dict], recs: dict, changes: list[dict],
+          who: Optional[dict] = None) -> str:
     w, al = pred["week"], pred["all"]
     lines = []
     if w.get("games"):
@@ -334,6 +386,19 @@ def diary(pred: dict, model: dict, arms: list[dict], recs: dict, changes: list[d
     if al.get("games"):
         lines.append(f"Since it started: {al['games']} games, result right {al['result_right']}/{al['result_n']}, "
                      f"exact score right {al['score_right']}.")
+    for span, words in (("all", "Since it started"), ):
+        r = (who or {}).get(span) or {}
+        if r.get("games"):
+            def verdict(k):
+                if r[f"{k}_lo90"] > 0:
+                    return "better than the prices"
+                if r[f"{k}_hi90"] < 0:
+                    return "worse than the prices"
+                return "neither clearly better nor worse than the prices"
+            lines.append(f"{words}, on the {r['games']} games the form model could read, reading the teams' form "
+                         f"predicted the scores {verdict('form')}, and half form, half prices "
+                         f"{verdict('blend')} (log loss {r['ll_prices']:.3f} prices, {r['ll_form']:.3f} form, "
+                         f"{r['ll_blend']:.3f} half and half).")
     lines.append(("New model: " if model.get("adopt") else "Model: ") + model["why"] + ".")
     act = [a for a in arms if a["mode"] == "active"]
     for a in act:
@@ -363,7 +428,8 @@ def load(conn) -> dict:
         cur.execute("""SELECT id, arm_id, game_ref, kickoff, entered_at, status, stake, pl
                          FROM prediction_positions WHERE status <> 'open'""")
         positions = [dict(r) for r in cur.fetchall()]
-        cur.execute("""SELECT id, kickoff, cells, result_label, call_right, headline_right
+        cur.execute("""SELECT id, kickoff, cells, result_label, call_right, headline_right,
+                              lambda_a, lambda_b, rho, inputs
                          FROM prediction_games WHERE settled_at IS NOT NULL""")
         games = [dict(r) for r in cur.fetchall()]
         cur.execute("SELECT version, calib FROM prediction_models WHERE status = 'active' "
@@ -383,7 +449,9 @@ def run(dry_run: bool = False) -> str:
     pred = read_predictions(d["games"], since)
     model = read_model(d["games"], d["active"], since)
     changes, recs = decide_arms(d["arms"], d["positions"], now)
-    summary = diary(pred, model, d["arms"], recs, changes)
+    who = read_predictors(d["games"], since)
+    pred["predictors"] = who
+    summary = diary(pred, model, d["arms"], recs, changes, who)
     log.info(f"[prediction_review] {summary}")
     if dry_run:
         print(json.dumps({"predictions": pred, "model": {k: v for k, v in model.items()},

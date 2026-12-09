@@ -45,7 +45,9 @@ import requests
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import db_txn  # noqa: E402
+import lab_strategy_runner as lr  # noqa: E402
 import prediction as pdx  # noqa: E402
+import prediction_form as pf  # noqa: E402
 
 log = logging.getLogger("prediction_agent")
 
@@ -58,7 +60,8 @@ LOCK = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".prediction_age
 ENTRY_LO_MIN, ENTRY_HI_MIN = 2.0, 10.5      # the backtest's entry window, to the minute
 CLOSE_HI_MIN = 2.0
 STAKE_UNITS = 1.0
-FAMILIES = {"moneyline", "totals", "both_teams_to_score", "soccer_exact_score"}
+FAMILIES = {"moneyline", "totals", "both_teams_to_score", "soccer_exact_score",
+            "spreads", "soccer_team_totals"}
 BOOK_CHUNK = 400
 SETTLE_AFTER_MIN = 135                      # 90' + the break + stoppage, then ask
 SETTLE_BATCH = 150
@@ -79,10 +82,39 @@ ARMS: dict[str, tuple[str, dict, str]] = {
                  {"side": "no", "r_min": 0.02, "px_min": 0.50, "px_max": 0.98, "cap_game": 2}, "shadow"),
     "headline": ("Backs the predicted score, every game (the Grok way)",
                  {"side": "yes", "rank": 1, "px_min": 0.0, "px_max": 1.0, "r_min": -1.0}, "shadow"),
+    # The operator's correction (2026-12-09): a prediction is a probability for
+    # every score, so every market of the game has a fair price, and the bet is
+    # whichever market pays most over it: the result, a goal line, both teams
+    # to score, a team's goals, a handicap or the exact score. One bet a game.
+    # H-ALL-MARKETS in prediction_backtest.py is its test.
+    "best": ("Bets the one market of the game that pays most over the prediction",
+             {"type": "best", "predictor": "market", "r_min": 0.03, "px_min": 0.02, "px_max": 0.95},
+             "shadow"),
+    # The same, predicting the way Grok explained its call: from the teams'
+    # form (prediction_form.py, Dixon-Coles on their league results), alone or
+    # half and half with the prices. H-ALL-MARKETS, test half, games the form
+    # model could read: prices -9.1% on 514 [-36, +21]; form -24.7% on 782
+    # [-48, +0.2]; blend -22.1% on 773 [-42, -1]. Form predicted every market
+    # worse than its own book (log loss: result 0.588 vs 0.570, goals 0.359 vs
+    # 0.340, both score 0.700 vs 0.681). All three in shadow; the weekly review
+    # also scores the three predictions against each other.
+    "best_form": ("Bets the market that pays most over a prediction from the teams' form",
+                  {"type": "best", "predictor": "form", "r_min": 0.03, "px_min": 0.02, "px_max": 0.95},
+                  "shadow"),
+    "best_blend": ("Bets the market that pays most over a prediction half from prices, half from form",
+                   {"type": "best", "predictor": "blend", "r_min": 0.03, "px_min": 0.02, "px_max": 0.95},
+                   "shadow"),
+}
+PREDICTOR_WORDS = {
+    "market": "from the 1X2 and Over/Under 2.5 on Polymarket",
+    "form": "from both teams' league results (goals scored and let in, home and away, recent games "
+            "counting more)",
+    "blend": "half from the 1X2 and Over/Under 2.5 on Polymarket, half from both teams' league results",
 }
 VARIANTS: dict[str, list[dict]] = {
     "yes_value": [{"r_min": 0.05}, {"r_min": 0.20}],
     "no_value": [{"r_min": 0.01}, {"r_min": 0.04}],
+    "best": [{"r_min": 0.05}, {"r_min": 0.10}],
 }
 
 
@@ -101,9 +133,31 @@ def seed_arms() -> list[dict]:
     return out
 
 
-def picks(params: dict, pred: dict) -> list[dict]:
-    """The cells an arm buys in a predicted game, best expected return first.
-    Each pick is {cell, side, price}. Only cells whose book passes the gate."""
+def picks(params: dict, pred: dict, mkts: Optional[list[dict]] = None,
+          preds: Optional[dict] = None) -> list[dict]:
+    """The bets an arm makes in a predicted game, best expected return first,
+    only where the book passes the gate. Each pick is {cid, token, side, cell,
+    kind, family, question, title, price}; side 'yes' is the market's first
+    outcome, 'no' its second (Over/Under, a team's name: whichever is listed)."""
+    a, b = pred["teams"]
+    if params.get("type") == "best":
+        p = (preds or {}).get(params.get("predictor", "market"), pred if params.get("predictor", "market")
+                              == "market" else None)
+        if p is None or not mkts:
+            return []
+        best = None
+        for sd in pdx.price_all(p, mkts):
+            if not sd["gate"] or not (params["px_min"] <= sd["ask"] <= params["px_max"]) \
+                    or sd["r"] < params["r_min"]:
+                continue
+            if best is None or sd["r"] > best["r"]:
+                best = sd
+        if best is None:
+            return []
+        return [{"cid": best["cid"], "token": best["token"], "side": "yes" if best["outcome"] == 0 else "no",
+                 "cell": best["label"], "kind": best["kind"], "family": best["family"],
+                 "question": best["question"], "title": best["label"],
+                 "price": {k: best[k] for k in ("q", "ask", "cost", "r", "gate", "depth_usd")}}]
     side = params["side"]
     cands = []
     for c in pred["cells"]:
@@ -115,7 +169,11 @@ def picks(params: dict, pred: dict) -> list[dict]:
                 continue
         elif not (params["px_min"] <= px["ask"] <= params["px_max"]) or px["r"] < params["r_min"]:
             continue
-        cands.append({"cell": c, "side": side, "price": px})
+        score = f"{a} {c['label']} {b}" if c["kind"] != "other" else "Any other score"
+        cands.append({"cid": c["cid"], "token": c["tok0"] if side == "yes" else c["tok1"], "side": side,
+                      "cell": c["label"], "kind": c["kind"], "family": "soccer_exact_score",
+                      "question": c["question"],
+                      "title": f"{score} — Yes" if side == "yes" else f"{score} — No", "price": px})
     cands.sort(key=lambda p: -p["price"]["r"])
     cap = params.get("cap_game")
     return cands[:cap] if cap else cands
@@ -303,7 +361,8 @@ def _pct(x: float) -> str:
     return f"{x * 100:.0f}%"
 
 
-def write_game(conn, sid: Optional[int], g: dict, pred: dict, state: dict, mkts: list[dict]) -> dict:
+def write_game(conn, sid: Optional[int], g: dict, pred: dict, state: dict, mkts: list[dict],
+               preds: Optional[dict] = None) -> dict:
     """The prediction, its positions and their paper trades, in one transaction."""
     a, b = pred["teams"]
     exact_slug = next((m["event_slug"] for m in mkts if m["family"] == "soccer_exact_score"), None)
@@ -333,34 +392,36 @@ def write_game(conn, sid: Optional[int], g: dict, pred: dict, state: dict, mkts:
             game_ref = row[0]
             market_ids: dict[str, int] = {}
             for arm in state["arms"]:
-                for pk in picks(arm["params"], pred):
-                    c, side, px = pk["cell"], pk["side"], pk["price"]
+                for pk in picks(arm["params"], pred, mkts, preds):
+                    side, px = pk["side"], pk["price"]
                     book = arm["mode"] == "active" and sid is not None and arm["booked_today"] < arm["daily_cap"]
                     ptid = None
                     if book:
-                        if c["cid"] not in market_ids:
+                        if pk["cid"] not in market_ids:
                             cur.execute("""
                                 INSERT INTO pm_markets (platform, external_id, title, market_type,
                                                         resolution_time, status, raw_metadata, ingested_at)
-                                VALUES ('polymarket', %s, %s, 'soccer_exact_score', %s, 'active', %s::jsonb, now())
+                                VALUES ('polymarket', %s, %s, %s, %s, 'active', %s::jsonb, now())
                                 ON CONFLICT (platform, external_id) DO UPDATE
                                    SET title = COALESCE(pm_markets.title, EXCLUDED.title)
                                 RETURNING id""",
-                                (c["cid"], c["question"], g["kickoff"],
+                                (pk["cid"], pk["question"], pk["family"], g["kickoff"],
                                  json.dumps({"agent": "prediction", "game_id": g["game_id"],
-                                             "event": g["title"], "cell": c["label"]})))
-                            market_ids[c["cid"]] = cur.fetchone()[0]
-                        score = f"{a} {c['label']} {b}" if c["kind"] != "other" else "Any other score"
-                        outcome = (f"{score} — Yes" if side == "yes" else f"{score} — No") + f" · {g['title']}"
+                                             "event": g["title"], "cell": pk["cell"]})))
+                            market_ids[pk["cid"]] = cur.fetchone()[0]
+                        outcome = f"{pk['title']} · {g['title']}"
                         odds = 1.0 / px["cost"]
+                        who = arm["params"].get("predictor", "market")
+                        pp = (preds or {}).get(who, pred)
+                        m = pp["matrix"]
+                        pa_, pd_, pb_ = (float(m[pdx.MARG > 0].sum()), float(m[pdx.MARG == 0].sum()),
+                                         float(m[pdx.MARG < 0].sum()))
                         reasoning = (
-                            f"Prediction Agent · {arm['label']}. Predicted {pred['headline']} "
-                            f"({_pct(pred['headline_q'])}); {a} {_pct(pred['p']['a'])}, draw "
-                            f"{_pct(pred['p']['d'])}, {b} {_pct(pred['p']['b'])}, from the 1X2 and "
-                            f"Over/Under 2.5 on Polymarket {(g['kickoff'] - now_utc()).total_seconds() / 60:.0f} "
+                            f"Prediction Agent · {arm['label']}. Predicted {said(pp)}; {a} {_pct(pa_)}, draw "
+                            f"{_pct(pd_)}, {b} {_pct(pb_)}, {PREDICTOR_WORDS.get(who, PREDICTOR_WORDS['market'])}, "
+                            f"{(g['kickoff'] - now_utc()).total_seconds() / 60:.0f} "
                             f"min before kick-off (model v{state['model']['version']}). "
-                            f"{score}: {'it happens' if side == 'yes' else 'it does not happen'} "
-                            f"{_pct(px['q'])} by the model; bought at {px['ask']:.3f}, odds {odds:.2f} "
+                            f"{pk['title']}: {_pct(px['q'])} by the model; bought at {px['ask']:.3f}, odds {odds:.2f} "
                             f"after the {pdx.FEE_RATE:.0%}·p(1−p) fee; expected {px['r'] * 100:+.0f}%. "
                             f"1u, PAPER.")
                         cur.execute("""
@@ -368,9 +429,8 @@ def write_game(conn, sid: Optional[int], g: dict, pred: dict, state: dict, mkts:
                                                       stake_units, model_probability, expected_edge, reasoning,
                                                       confidence, pm_token_id, pm_live, placed_at)
                             VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'paper', %s, false, now()) RETURNING id""",
-                            (sid, market_ids[c["cid"]], outcome, px["ask"], round(odds, 4), STAKE_UNITS,
-                             round(px["q"], 5), round(px["r"], 5), reasoning,
-                             c["tok0"] if side == "yes" else c["tok1"]))
+                            (sid, market_ids[pk["cid"]], outcome, px["ask"], round(odds, 4), STAKE_UNITS,
+                             round(px["q"], 5), round(px["r"], 5), reasoning, pk["token"]))
                         ptid = cur.fetchone()[0]
                         arm["booked_today"] += 1
                     cur.execute("""
@@ -381,12 +441,60 @@ def write_game(conn, sid: Optional[int], g: dict, pred: dict, state: dict, mkts:
                         VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                         ON CONFLICT (arm_id, game_ref, condition_id, side) DO NOTHING""",
                         (arm["id"], arm["key"], ptid is not None, ptid, game_ref, g["kickoff"],
-                         state["model"]["version"], c["cid"], c["tok0"] if side == "yes" else c["tok1"],
-                         side, c["label"], c["kind"], c["question"], round(px["q"], 5), px["ask"],
+                         state["model"]["version"], pk["cid"], pk["token"],
+                         side, pk["cell"], pk["kind"], pk["question"], round(px["q"], 5), px["ask"],
                          round(px["cost"], 6), round(px["r"], 5), px["depth_usd"],
                          round(STAKE_UNITS / px["cost"], 6), STAKE_UNITS))
                     counts["booked" if ptid else "shadow"] += cur.rowcount
     return dict(counts)
+
+
+# ── the form prediction ──────────────────────────────────────────────────────
+
+def form_preds(g: dict, pred: dict, cache: dict) -> tuple[dict, dict]:
+    """The form and blend predictions of a game, and a note for the record of
+    what was read or why there is none. Only for a league of ours (Polymarket's
+    tags, lab_strategy_runner.competition_code) whose ESPN feed confirms that
+    the title's first team is at home: the form model knows home from away,
+    and Polymarket's title order is not trusted for it."""
+    ev = next((e for e in g["events"] if e.get("slug") == g["slug"]), None)
+    code = lr.competition_code(ev) if ev else None
+    if code is None:
+        return {}, {"skip": "not a league the form model holds"}
+    if code not in lr.ESPN_CODE:
+        return {}, {"league": code, "skip": "no ESPN feed to confirm the home side"}
+    a, b = pred["teams"]
+    try:
+        fixtures = lr.espn_around(code, g["kickoff"], cache.setdefault("espn", {}))
+    except Exception as exc:                                    # noqa: BLE001 — a feed, never fatal
+        return {}, {"league": code, "skip": f"ESPN failed: {str(exc)[:80]}"}
+    side, fixture = lr.orientation(a, b, fixtures)
+    if side != "same":
+        return {}, {"league": code, "skip": "ESPN did not confirm the home side"}
+    fits = cache.setdefault("fits", {})
+    if code not in fits:
+        conn = _conn()
+        try:
+            fits[code] = pf.league_fit(conn, code, pf.day_of(g["kickoff"]))
+        finally:
+            conn.close()
+    fit = fits[code]
+    if not fit:
+        return {}, {"league": code, "skip": "too few results to fit the league"}
+    lam = pf.lambdas_live(fit, fixture.home, fixture.away) or pf.lambdas_live(fit, a, b)
+    if lam is None:
+        return {}, {"league": code, "skip": "a team not found, or under 8 league games this year"}
+    mix = pf.blend((pred["la"], pred["lb"], pred["rho"]), lam, 0.5)
+    note = {"league": code, "la": round(lam[0], 3), "lb": round(lam[1], 3), "rho": round(lam[2], 3),
+            "blend_la": round(mix[0], 3), "blend_lb": round(mix[1], 3)}
+    return {"form": pf.with_matrix(pred, *lam), "blend": pf.with_matrix(pred, *mix)}, note
+
+
+def said(p: dict) -> str:
+    """A prediction's most likely score in words."""
+    a, b = p["teams"]
+    x, y, q = pf.top_score(p["matrix"])
+    return f"{a} {x}-{y} {b} ({_pct(q)})"
 
 
 # ── the run ──────────────────────────────────────────────────────────────────
@@ -407,8 +515,9 @@ def predict_new(session: requests.Session, dry_run: bool) -> dict:
     markets = {k: game_markets(g) for k, g in todo.items()}
     markets = {k: m for k, m in markets.items() if any(x["family"] == "soccer_exact_score" for x in m)}
     books = read_books(session, [x["tok0"] for m in markets.values() for x in m])
-    out = {"games": len(games), "new": len(markets), "predicted": 0, "skipped": defaultdict(int),
-           "booked": 0, "shadow": 0}
+    out = {"games": len(games), "new": len(markets), "predicted": 0, "form": 0,
+           "skipped": defaultdict(int), "booked": 0, "shadow": 0}
+    cache: dict = {}
     for k, mkts in markets.items():
         for x in mkts:
             x["book"] = books.get(x["tok0"])
@@ -418,20 +527,33 @@ def predict_new(session: requests.Session, dry_run: bool) -> dict:
             out["skipped"][pred["skip"]] += 1
             continue
         out["predicted"] += 1
+        try:
+            more, note = form_preds(g, pred, cache)
+        except Exception as exc:                                # noqa: BLE001 — never lose the game
+            more, note = {}, {"skip": f"form failed: {str(exc)[:100]}"}
+            log.warning(f"[prediction] form for {g['title']}: {exc}")
+        preds = {"market": pred, **more}
+        pred["inputs"]["form"] = note
+        if more:
+            out["form"] += 1
         if dry_run:
-            arms_hit = {a["key"]: len(picks(a["params"], pred)) for a in state["arms"]}
+            arms_hit = {a["key"]: [p["cell"] + f" {p['price']['r']:+.0%}"
+                                   for p in picks(a["params"], pred, mkts, preds)]
+                        for a in state["arms"]}
+            arms_hit = {k: v for k, v in arms_hit.items() if v}
             log.info(f"[prediction] DRY {g['title']}: {pred['headline']} ({_pct(pred['headline_q'])}), "
-                     f"call {pred['call']}; picks {arms_hit}")
+                     f"call {pred['call']}; form {said(more['form']) if more else note.get('skip')}; "
+                     f"picks {arms_hit}")
             continue
         conn = _conn()
         try:
-            c = write_game(conn, sid, g, pred, state, mkts)
+            c = write_game(conn, sid, g, pred, state, mkts, preds)
         finally:
             conn.close()
         out["booked"] += c.get("booked", 0)
         out["shadow"] += c.get("shadow", 0)
         log.info(f"[prediction] {g['title']}: {pred['headline']} ({_pct(pred['headline_q'])}), "
-                 f"call {pred['call']}; {c}")
+                 f"call {pred['call']}; form {said(more['form']) if more else note.get('skip')}; {c}")
     out["skipped"] = dict(out["skipped"])
     return out
 
@@ -631,7 +753,7 @@ def main() -> None:
     ap.add_argument("--settle", action="store_true")
     ap.add_argument("--report", action="store_true")
     a = ap.parse_args()
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", force=True)
     if not DATABASE_URL:
         log.error("DATABASE_URL missing")
         sys.exit(1)

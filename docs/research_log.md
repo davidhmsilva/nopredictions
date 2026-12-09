@@ -3836,3 +3836,50 @@ strategy #48, hypothesis #73.
 exact scores, resting `No` bids above the bid and `Yes` offers below the ask where the
 model disagrees, filled only when the trade tape shows a taker crossing them
 (`pm_trades.py`), with the adverse-selection read of finding_toll_and_tail_maker.
+
+### H-ALL-MARKETS: predicting from form, betting whichever market pays (#75, 2026-12-09)
+
+**The operator's correction.** Grok did not only call a score: it read the teams (the
+form of Flick's side, Lamine and Pedri out, the Camp Nou). And once a game is predicted
+any market can be bet, whichever pays most against the predicted probability: the
+result, a goal line, both teams to score, a team's goals, a handicap, the exact score.
+
+**What was built.** `prediction.price_all` prices both outcomes of every market of a
+game from one score distribution (half lines only: a whole line can push). Three ways to
+get the distribution: **prices** (the fit above), **form** (`agent/prediction_form.py`:
+Dixon-Coles on the league's results in `matches`, half-life 90 days, 2 years, both teams
+with 8+ league games in the year; live, the home side is ESPN's, never Polymarket's title
+order, and a league's fit is cached for the day), and **blend** (geometric mean of the
+two's expected goals). Arm `best` (and `best_form`, `best_blend`): per game, the one
+outcome with the highest expected return after the fee, if 3%+.
+
+**The test** (`prediction_backtest.py allmarkets`, pre-registered in its docstring): the
+same books, split and gate. 1,731 of the 8,700 fitted games could be read by the form
+model (a game matched to its result row by fixture_match; most PM games are cups,
+European ties and leagues we hold no results for).
+
+| arm, games form reads | discovery | test half | 90% CI (test) |
+|---|---|---|---|
+| BEST3 prices | −24.8% on 576 | −9.1% on 514 | [−36, +21] |
+| BEST3 form | −38.3% on 933 | −24.7% on 782 | [−48, +0.2] |
+| BEST3 blend | −42.5% on 916 | **−22.1% on 773** | **[−42, −1]** |
+
+Log loss of each market's first outcome, test half (lower is better): result — book
+0.5705, prices 0.5705, blend 0.5749, form 0.5880; goals — 0.3405, 0.3406, 0.3454, 0.3590;
+both score — 0.6807, 0.6810, 0.6847, 0.6999. **Form predicts every market worse than the
+market's own price**; mixing it in makes the prices worse. The best-paying outcome is
+nearly always a longshot where the fit's shape disagrees with the book (Under 0.5, 0-0,
+−3.5 handicaps): every-game prices BEST3 −19.7% on 1,684 [−34, −4]. Secondary, no claim:
+form on the result alone −7.7% on 677 (the toll), on both-score −0.7% on 583; prices on
+handicaps +39.9% on 199 test after −1.9% on 224 discovery (longshots, noise).
+
+What it says about the method: what Dixon-Coles reads from results (goals for and
+against, home and away, recency) is already in Polymarket's price, and it has none of
+what Grok's call leaned on, the news (absences, line-ups, rotation before a European
+night). A model of form alone is the public's information. **Next:** a news source — the
+line-ups an hour before kick-off (ESPN's game summary lists them once announced; to be checked) against the price move they cause,
+which H-BOOK-JUMP says Polymarket's book takes ~105 s to absorb from its own feed.
+
+**What runs.** All 12 arms in shadow (db/093 widens `prediction_positions.kind`). The
+weekly review also scores the three predictions against each other on the score that
+happened, on the games form can read, and says which saw the games better.
