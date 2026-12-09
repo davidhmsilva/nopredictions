@@ -3778,3 +3778,61 @@ plus six quiet polls in a row, never at 19, Over 2.5 first seen >= 0.52. Frozen
 ⚠️ `ht_goals` is not an outcome for these rows: after 2026-10-12 it is filled on 306 of
 1,662 fixtures and every one of them reads 0. `goal_before_ht` agrees with the booked
 result on all 330 v1 trades; use that.
+
+## H-EXACT-SCORE and the Prediction Agent (#48, 2026-12-09)
+
+**The brief.** On 2026-12-08 Grok answered "who wins and who scores?" with Barcelona
+2-1 City and the three scorers, and was right (4.8M views). The operator asked for an
+agent that predicts results the way Grok did and bets on them, named Prediction Agent,
+built to make money, that reviews and improves its predictions every week, on the
+operator's My agents.
+
+**How it predicts** (`agent/prediction.py`). No LLM: ten minutes before kick-off it fits
+a Dixon-Coles score model to the game's own Polymarket 1X2 and O/U 2.5 mids (the
+H-TAIL-CONSISTENCY model) and reads every score's probability off it. Its call is the
+most likely result and the most likely score. **How it would bet**: an exact-score cell
+whose CLOB ask plus the 5% fee is below the model (`Yes`), or whose `No` (1 − the Yes
+bid) is.
+
+**The test** (`agent/prediction_backtest.py`, pre-registered in its docstring before
+any outcome was read). The soccer live recorder's real CLOB books at 2-10.5 min before
+kick-off, 2026-09-13 → 12-08: 9,534 games with exact-score books, 8,700 fitted (522 no
+1X2 book, 288 no O/U 2.5, 24 a bad fit). Discovery before 11-01, test after.
+
+| arm (test half) | bets | yield | 90% CI |
+|---|---|---|---|
+| YES10: Yes where model/cost ≥ +10%, ≤ 2 a game | 228 | −7.4% | [−51, +42] |
+| NO2: No where model/cost ≥ +2%, ≤ 2 a game | 5 | −6.6% | [−45, +25] |
+| HEAD, the Grok way: Yes on the most likely score, every game | 3,260 | **−8.3%** | **[−15.1, −0.8]** |
+
+Discovery: YES10 −19.1% on 345, NO2 +4.0% on 8, HEAD −4.8% on 4,417. The predicted
+score happened in 14.5% of 7,581 games (the model said 12.3%); its cells cost ~13% plus
+the fee, so backing the prediction pays the toll, as Grok's followers would.
+
+What the test says about the method: the model predicts the exact score **better than
+the exact-score books' own mids** (test log loss 0.1721 vs 0.1761 a cell, spread ≤ 0.10),
+but the gap is smaller than half the spread plus the fee, so a taker at T−10 does not
+collect it. Where the model and the book disagree, results land between them (model
+says cheaper than the ask by 20%+: won 240, model 188.5, ask 276.6). POST-HOC, no claim:
+a model+book blend fitted on discovery weighs them ~0.53/0.52 and does not beat the
+model alone on test (0.1723); a calibration of the model alone gains +0.0007 a game on
+test, interval [−0.0003, +0.0017], short of the review's bar.
+
+**What runs** (server, from 2026-12-09): `np-prediction-agent.timer` every minute
+predicts every football game with exact-score books and prices every arm on it; all
+seven arms (yes_value, no_value, headline and four threshold variants) start in
+**shadow**, the pre-registered consequence of a test yield below zero: measured and
+settled, never booked. `np-prediction-review.timer`, Mondays 06:30 UTC
+(`prediction_review.py`): scores the week's predictions against the result and the
+exact-score books; adds a calibration as a new model version only when it beats the
+active one on the last 7 days, which it never saw (90% interval above zero, 300+ games
+to fit, 100+ to test); books a shadow arm at 100+ bets with an interval above zero;
+stops an active one at 50+ with an interval below zero; promotes a variant on a
+1.645-SE daily margin; 13-day cooldown. Tables: db/092 (`prediction_models`,
+`prediction_arms`, `prediction_games`, `prediction_positions`, `prediction_reviews`),
+strategy #48, hypothesis #73.
+
+**Next test** (the gap is there, the toll eats it): the model as a MAKER's fair on
+exact scores, resting `No` bids above the bid and `Yes` offers below the ask where the
+model disagrees, filled only when the trade tape shows a taker crossing them
+(`pm_trades.py`), with the adverse-selection read of finding_toll_and_tail_maker.

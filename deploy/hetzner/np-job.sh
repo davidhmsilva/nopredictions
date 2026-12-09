@@ -85,6 +85,13 @@ case "$job" in
     exec python lab_strategy_runner.py --settle >> lab_runner.log 2>&1 ;;
   price-reader-review)
     exec python price_reader_review.py >> price_reader_review.log 2>&1 ;;
+  prediction-agent)
+    # Prediction Agent (#48, db/092): predicts every football game 2-10 min before
+    # kick-off, prices its exact-score arms, settles. flock singleton inside; 6543.
+    exec python prediction_agent.py --once >> prediction_agent.log 2>&1 ;;
+  prediction-review)
+    # The Prediction Agent's weekly review: its predictions, its model, its arms.
+    exec python prediction_review.py >> prediction_review.log 2>&1 ;;
   venue-open)
     # where each market opened on the venue, and its last quote before kick-off
     exec python venue_open_recorder.py --once >> venue_open_recorder.log 2>&1 ;;
