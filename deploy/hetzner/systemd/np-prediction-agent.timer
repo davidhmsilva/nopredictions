@@ -1,0 +1,12 @@
+# prediction_agent.py --once — every minute: predict the games 2-10 min from kick-off
+[Unit]
+Description=NOPREDICTIONS timer prediction-agent
+
+[Timer]
+OnCalendar=*:*:30
+Persistent=true
+AccuracySec=1s
+Unit=np-job@prediction-agent.service
+
+[Install]
+WantedBy=timers.target
