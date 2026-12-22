@@ -4,8 +4,8 @@
  *
  *  🔑 The claim this page must never make is that Pro makes an agent win.
  *     Agents paper-trade and no strategy here has passed its verdict gate.
- *     What Pro sells is capacity — more agents built from your own words,
- *     kept and running at once — and that is the only thing sold here.
+ *     What Pro sells is capacity — more ideas turned into agents, and more
+ *     agents kept and running at once — and that is the only thing sold here.
  *
  *  The two cards used to carry two independent lists, which meant the rows did
  *  not line up and nobody could actually compare the plans — the one job a
@@ -34,8 +34,8 @@ const BUILDS = FREE_DAILY_LIMIT.lab
  *  as planned — a matrix row that is a dash in both columns reads as "Pro does
  *  not get this either", which is true but is not what a comparison is for. */
 const MATRIX: { k: string; free: string; pro: string; href?: string }[] = [
-  { k: 'Build an agent from your own words — the AI writes the strategy and backtests it', free: `${BUILDS} a day`, pro: 'Unlimited', href: '/create' },
-  { k: 'Simple agents from the picker, and the ready-made ones', free: '✓', pro: '✓', href: '/create' },
+  { k: 'Ideas in your own words — the AI turns each one into up to five agents', free: `${BUILDS} a day`, pro: 'Unlimited', href: '/create' },
+  { k: 'Strategies of ours, for when you have no idea', free: '✓', pro: '✓', href: '/create' },
   { k: 'Agents you keep', free: String(FREE.saved), pro: String(PRO.saved) },
   { k: 'Agents running at the same time', free: String(FREE.running), pro: String(PRO.running) },
   { k: 'Copy agents from the Marketplace', free: '✓', pro: '✓', href: '/marketplace' },
@@ -46,13 +46,13 @@ const MATRIX: { k: string; free: string; pro: string; href?: string }[] = [
 /** The three lines on each card. Short on purpose: the card is the decision,
  *  the table below is the detail. */
 const FREE_POINTS = [
-  `${BUILDS} agents a day from your own words`,
-  `Keep ${FREE.saved} agents, run ${FREE.running} at a time — copies included`,
+  `${BUILDS} ideas a day, each one up to five agents`,
+  `Run ${FREE.running} agents at the same time — copies included`,
   'No card, ever',
 ]
 const PRO_POINTS = [
   'Everything in Free',
-  'Build as many agents as you like',
+  'As many ideas as you like',
   `Keep ${PRO.saved}, run ${PRO.running} at the same time`,
 ]
 
@@ -103,8 +103,8 @@ export default function PricingPage() {
           <span className="tp-eyebrow">PRICING</span>
           <h1 className="tp-h1">Build agents free. Run more with Pro.</h1>
           <p className="tp-sub">
-            A free account builds {BUILDS} agents a day from your own words and runs {FREE.running}{' '}
-            at a time. Pro takes the daily limit off building and runs {PRO.running} at once.
+            A free account turns {BUILDS} ideas a day into agents and runs {FREE.running} at a time. Pro takes
+            the daily limit off and runs {PRO.running} at once.
           </p>
         </header>
 
@@ -239,8 +239,7 @@ export default function PricingPage() {
             ))}
           </div>
           <p className="pr-reset">
-            Free builds reset at {QUOTA_RESET_TEXT}. A refused build never costs you one — if
-            it fails on our side, you get it back.
+            Free ideas reset at {QUOTA_RESET_TEXT}. If one fails on our side, you get it back.
           </p>
         </section>
 
@@ -257,8 +256,8 @@ export default function PricingPage() {
         <div className="np-note pr-honest">
           <strong>What Pro is not.</strong> It isn&apos;t a tip service, and it doesn&apos;t make an
           agent profitable. Agents paper-trade — practice bets at real prices — and we never place
-          real bets or hold your money. You&apos;re paying for more agents: built from your own
-          words, kept, and running at the same time.
+          real bets or hold your money. You&apos;re paying for more: more ideas turned into agents, and
+          more agents kept and running at the same time.
         </div>
       </div>
     </AppShell>

@@ -126,6 +126,24 @@ def test_orientation_needs_espn_to_agree_one_way_only(monkeypatch):
     assert lr.orientation("Arsenal", "Chelsea", fixtures)[0] is None
 
 
+def test_a_club_no_shared_word_reaches_is_confirmed_through_the_club_list():
+    class Fx:
+        def __init__(self, home, away):
+            self.home, self.away = home, away
+
+    genk = [Fx("Racing Genk", "Lommel SK"), Fx("Anderlecht", "Sint-Truidense")]
+    assert lr.orientation("KRC Genk", "Lommel SK", genk) == (None, None)
+    assert lr.orientation_by_club("BEL-JPL", "KRC Genk", "Lommel SK", genk) == ("same", genk[0])
+    assert lr.orientation_by_club("BEL-JPL", "St. Truidense VV", "RSC Anderlecht", genk) == ("swapped", genk[1])
+    # Each name fits the other's, so words alone cannot say who is at home.
+    paris = [Fx("Paris Saint-Germain", "Paris FC")]
+    assert lr.orientation("Paris FC", "Paris Saint-Germain FC", paris)[0] is None
+    assert lr.orientation_by_club("FRA-L1", "Paris FC", "Paris Saint-Germain FC", paris) == ("swapped", paris[0])
+    # Another day's fixture, or a name that is nobody's, is still no answer.
+    assert lr.orientation_by_club("BEL-JPL", "KRC Genk", "RSC Anderlecht", genk) == (None, None)
+    assert lr.orientation_by_club("BEL-JPL", "KRC Genk", "Royal Football Club", genk) == (None, None)
+
+
 # ── the book ─────────────────────────────────────────────────────────────────
 
 def test_book_gates_and_the_odds_filter():
@@ -159,7 +177,10 @@ def test_blocker_and_the_site_agree():
     # other way round, the runner would pause what the site just switched on.
     src = open(os.path.join(REPO, "site", "app", "lib", "agents.ts")).read()
     assert "LIVE_UNSUPPORTED" not in src
-    assert "NBA ideas are backtest-only" in src
+    # The site only writes rules on the markets this file trades.
+    site = open(os.path.join(REPO, "site", "app", "lib", "backtest.ts")).read()
+    sides = re.search(r"export const SIDES[^{]*\{(.*?)\n\}", site, re.S).group(1)
+    assert set(re.findall(r"^\s+'?(\w+)'?:", sides, re.M)) == set(lr.MARKETS)
 
 
 # ── a team's recent games ────────────────────────────────────────────────────
@@ -495,6 +516,89 @@ def test_a_named_team_fires_once_at_either_end_and_never_without_real_sides():
     assert all(p[0] is None for p in _both_legs(_spec(side="team", team="Everton"), _view(home="Arsenal", away="Chelsea")))
 
 
+def _match(home, away, code, espn_home=None, espn_away=None, prices=("0.55", "0.20")):
+    """A fixture whose sides ESPN confirmed, under Polymarket's names and ESPN's."""
+    raw = {"title": f"{home} vs. {away}", "markets": [
+        _mkt("moneyline", f"Will {home} win on 2026-09-12?", ["Yes", "No"], ["h1", "h2"], [prices[0], "0"], "0xh"),
+        _mkt("moneyline", f"Will {away} win on 2026-09-12?", ["Yes", "No"], ["w1", "w2"], [prices[1], "0"], "0xw"),
+        _mkt("moneyline", f"Will {home} vs. {away} end in a draw?", ["Yes", "No"], ["d1", "d2"], ["0.25", "0"], "0xd"),
+    ]}
+    return lr.EventView(code=code, title=raw["title"], kickoff=datetime(2026, 9, 12, 14, tzinfo=timezone.utc),
+                        markets=lr.parse_markets(raw), home=home, away=away,
+                        espn=espn_stats.EspnFixture(event_id="1", league_code="x", league="x", home=espn_home or home,
+                                                    away=espn_away or away, minute=None, state="pre", detail="",
+                                                    home_id="1", away_id="2"))
+
+
+def test_a_named_club_is_that_club_and_not_a_namesake():
+    psg = _spec(side="team", team="Paris Saint-Germain", leagues=["FRA-L1"])
+    assert all(p[0] is None for p in _both_legs(psg, _match("Paris FC", "RC Lens", "FRA-L1", "Paris FC", "Lens")))
+    assert [p[0]["token_id"] if p[0] else None for p in _both_legs(
+        psg, _match("RC Lens", "Paris Saint-Germain FC", "FRA-L1", "Lens", "Paris Saint-Germain"))] == [None, "w1"]
+    barca = _spec(side="team", team="Barcelona", leagues=["ESP-LL"])
+    assert all(p[0] is None for p in _both_legs(barca, _match(
+        "RCD Espanyol de Barcelona", "Getafe CF", "ESP-LL", "Espanyol", "Getafe")))
+    # The derby: both win legs score 1.0 for "Barcelona", and only one is its own.
+    derby = _match("RCD Espanyol de Barcelona", "FC Barcelona", "ESP-LL", "Espanyol", "Barcelona")
+    assert [p[0]["token_id"] if p[0] else None for p in _both_legs(barca, derby)] == [None, "w1"]
+
+
+def test_a_club_named_for_another_league_or_season_does_not_run():
+    spec = _spec(side="team", team="Barcelona")
+    assert lr.run_blocker({**spec, "leagues": ["ESP-LL"]}) is None
+    assert "not in the league" in lr.run_blocker({**spec, "leagues": ["ESP-L2"]})
+    assert "not in the league" in lr.run_blocker(_spec(side="home", home_team="Barça", leagues=["ESP-LL"]))
+    assert lr.run_blocker(_spec(side="over", market="ou25", home_team="Barcelona", away_team="Real Madrid",
+                                leagues=["ESP-LL"])) is None
+
+
+# ── who leads at half-time ───────────────────────────────────────────────────
+
+def _halftime_event():
+    kind = "soccer_halftime_result"
+    return {"title": "Arsenal vs. Chelsea - Halftime Result", "startTime": "2026-09-12T14:00:00Z",
+            "tags": [_tag("EPL", "epl")], "markets": [
+        _mkt(kind, "Arsenal leading at halftime?", ["Yes", "No"], ["ha", "ha2"], ["0.42", "0.58"], "0xha"),
+        _mkt(kind, "Arsenal vs. Chelsea: Draw at halftime?", ["Yes", "No"], ["hd", "hd2"], ["0.41", "0.59"], "0xhd"),
+        _mkt(kind, "Chelsea leading at halftime?", ["Yes", "No"], ["hc", "hc2"], ["0.17", "0.83"], "0xhc"),
+    ]}
+
+
+def _half_view(home="Arsenal", away="Chelsea"):
+    return lr.EventView(code="ENG-PR", title="Arsenal vs. Chelsea - Halftime Result",
+                        kickoff=datetime(2026, 9, 12, 14, tzinfo=timezone.utc),
+                        markets=lr.parse_halftime(_halftime_event()), home=home, away=away)
+
+
+def test_the_half_time_legs_are_read_from_their_own_event():
+    ht = lr.parse_halftime(_halftime_event())["ht"]
+    assert {n: leg["token_id"] for n, leg in ht["win"].items()} == {"Arsenal": "ha", "Chelsea": "hc"}
+    assert ht["draw"]["token_id"] == "hd"
+    # Nothing there for a rule on the full match, and nothing here for one on the half.
+    assert lr.parse_halftime(_event())["ht"] == {"win": {}, "draw": None}
+    assert lr.is_halftime_event("Arsenal vs. Chelsea - Halftime Result")
+    assert not lr.is_halftime_event("Arsenal vs. Chelsea - Second Half Result")
+    assert not lr.is_halftime_event("Arsenal vs. Chelsea")
+
+
+def test_a_half_time_rule_buys_the_half_and_says_so():
+    spec = _spec(market="ht", side="team", team="Chelsea")
+    assert lr.run_blocker(spec) is None
+    picks = _both_legs(spec, _half_view())
+    assert [p[0]["token_id"] if p[0] else None for p in picks] == [None, "hc"]
+    assert picks[1][1] == "Chelsea leading at half-time — Arsenal vs. Chelsea"
+    leg, label, _ = lr.pick(_spec(market="ht", side="draw"), _half_view())
+    assert (leg["token_id"], label) == ("hd", "Level at half-time — Arsenal vs. Chelsea")
+    # The favourite at half-time, wherever it plays; and never without real sides.
+    fav = _spec(market="ht", side="team", fav_status="favorite")
+    assert [p[0]["token_id"] if p[0] else None for p in _both_legs(fav, _half_view())] == ["ha", None]
+    assert [p[0]["token_id"] if p[0] else None for p in _both_legs(fav, _half_view("Chelsea", "Arsenal"))] == [None, "ha"]
+    assert all("ESPN" in p[2] for p in _both_legs(fav, _half_view(None, None)))
+    # A skip is logged under the same fixture as every other rule's.
+    assert lr.fixture_title("Arsenal vs. Chelsea - Halftime Result") == "Arsenal vs. Chelsea"
+    assert lr.would_buy(spec | {"side": "away", "team": None}, _half_view())[0]["token_id"] == "hc"
+
+
 def test_a_draw_in_a_teams_games_needs_that_team_and_buys_the_draw():
     spec = _spec(side="draw", team="Chelsea")
     assert all(lr.needs_sides(leg) for leg in lr.flat_legs(spec))
@@ -522,7 +626,7 @@ def test_the_language_is_the_same_in_all_of_its_places():
     # tested, reads as a broader rule than it is, or trades one.
     site = open(os.path.join(REPO, "site", "app", "lib", "backtest.ts")).read()
     words = open(os.path.join(REPO, "site", "app", "lib", "strategyText.ts")).read()
-    prompt = open(os.path.join(REPO, "site", "app", "api", "backtest", "route.ts")).read()
+    prompt = open(os.path.join(REPO, "site", "app", "lib", "strategyPrompt.ts")).read()
     sql = open(os.path.join(REPO, "db", "083_language_recent_games.sql")).read()
     fields = re.search(r"TEAM_FIGURES = \[(.*?)\] as const", site, re.S).group(1)
     assert sorted(re.findall(r"'(\w+)'", fields)) == sorted(lr.TEAM_FIGURES)

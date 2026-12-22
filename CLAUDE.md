@@ -1,17 +1,18 @@
 # NOPREDICTIONS — AI agents for prediction markets
 
-**Brand:** NOPREDICTIONS · **Domain:** [nopredictions.com](https://nopredictions.com) · **Direction since 2026-10-28, by the operator**
+**Brand:** NOPREDICTIONS · **Domain:** [nopredictions.com](https://nopredictions.com) · **Direction since 2026-10-28, by the operator; one idea, several agents since 2026-12-22**
 
 ## What this project is
 
-An app with one job: **a person describes an idea, we understand it, turn it into
-a strategy, and deploy it as an agent whose goal is to make that person money.**
+An app with one job: **a person says what they believe, we turn it into several
+strategies, and the ones they choose run as agents whose goal is to make that person
+money.** It is software for people to make bots that bet on their own insight.
 
 Three things, and nothing else:
 
 | | | |
 |---|---|---|
-| **Create** | `/create` | An idea in your own words → questions → a strategy with exact rules → what it would have made → Deploy |
+| **Create** | `/`, `/create` | An idea in your own words → up to five strategies with exact rules, and what past games say of each → you choose which ones run. No idea: "Just make me money" gives ours |
 | **My agents** | `/agent` | Run, pause, publish, rename, archive; every bet, the curve, the record |
 | **Marketplace** | `/marketplace` | Agents people chose to publish, with strategy and record; copy one into your account in one press |
 
@@ -35,27 +36,35 @@ availability is unverified — and regulation).
 
 This pipeline IS the product. Each step, and where it lives:
 
-1. **Describe.** `app/create/page.tsx`. The home page's box hands over as `?idea=`,
-   and the idea survives a trip through sign-up the same way.
-2. **Understand.** `/api/lab/plan` + `lib/labQuestions.ts`: Claude decides the kind
-   of rule (pre-match, live, not possible) and asks at most 4 questions, only about
-   choices that change what the agent would do, in the user's own language. Each
-   answer is appended to the idea as a plain clarification, so the next step needs
-   no second input format. A failure here skips to the next step: questions are a
-   help, never a gate.
-3. **Write the strategy.** `/api/backtest` (pre-match, `ParsedSpecSchema` →
-   `sanitizeSpec` → `Spec`) or `/api/lab/inplay` (`InplaySpec`, `cleanInplay`). Not
-   possible means an honest refusal plus the nearest thing that is possible.
-4. **Show it.** `components/StrategyCard.tsx`, through `lib/strategyText.ts`
+1. **Say it.** `app/create/Builder.tsx` is one page, and it is both the home page and
+   `/create`: a question, a box, a button. The idea survives a trip through sign-up
+   (`?idea=`).
+2. **Write the strategies.** `POST /api/lab/strategies` → `writeStrategies`
+   (`lib/strategies.ts`, prompt in `lib/strategyPrompt.ts`). One Claude call writes up to
+   five (`MAX_STRATEGIES`), in the person's own language. The first is the idea as they
+   said it; the others are other ways the same insight can pay: another bet, another
+   moment, another situation. "Barcelona will win everything" is Barcelona to win, leading
+   at half-time, winning from behind, over 2.5 in their games, one more goal while they
+   press. Never against the insight, never on another subject. Not possible means an
+   honest refusal plus the nearest thing that is possible. Nothing is asked back: the
+   choice is made on the strategies, not on questions about them.
+3. **Check them.** 🔑 The model's reply, our own list and what a browser posts all go
+   through `cleanStrategy`. A condition a runner cannot read is refused, never left out:
+   leaving it out would run a wider rule than the one on the page.
+4. **Show them.** `components/StrategyCard.tsx`, through `lib/strategyText.ts`
    (`describeSpec`) and `lib/inplaySpec.ts` (`describeInplay`). 🔑 **Built from the
    SPEC, never from the model's paraphrase**: what the page says is what will run.
-5. **Test it.** `run_backtest` in Postgres over 145,036 league matches at Pinnacle's
-   close, shown by `app/create/LabResult.tsx`. A live rule has no replay; its own
-   record is the test, and the page says so.
-6. **Deploy.** `POST /api/agents {deploy: true}` saves and switches on in one step
-   (`saveLabAgent`). The backtest stored with it is recomputed on the server from the
-   spec, never taken from the browser. When history says it lost money, Deploy is
-   demoted to "Deploy anyway" and "Change the idea" takes the primary button.
+5. **Test them.** `lib/labRun.ts` (`pastOf`), shown by `app/create/Past.tsx`.
+   `run_backtest` in Postgres over 145,036 league matches at Pinnacle's close. A half-time
+   rule is counted, not priced: our history holds the half-time score and no half-time
+   odds, so the page says how often it came in and the odds it needs. A live rule has no
+   replay; its own record is the test, and the page says so.
+6. **Run the ones they choose.** All are ticked; the person unticks what they do not want.
+   `POST /api/agents {idea, agents}` (`startAgents`) saves each one and switches it on. What
+   past games say is computed again on the server, never taken from the browser. A rule they
+   already have an agent on is answered with that agent, so pressing Run twice is safe. A
+   free account gets 3 ideas a day and runs 5 agents, so that one idea can run whole
+   (`lib/planTerms.ts`).
 7. **It runs.** `agent/lab_strategy_runner.py` every 5 minutes for pre-match specs,
    `agent/lab_inplay_runner.py` on the pressure poll for live rules. One paper bet of
    1 unit per fixture, settled on the CLOB `winner` flag of the token bought.
@@ -72,17 +81,29 @@ This pipeline IS the product. Each step, and where it lives:
    `lab_variants.py compare <id>` sets the agent against each variant from the
    variant's start. A winner is never swapped in: promoting makes a new agent.
 8. **Manage.** `/agent`, `/agent/<id>`. A rule is never edited in place, because the
-   record was earned on it: "Build a variation" opens Create with the words prefilled
-   (`?draft=`) and makes a new agent.
+   record was earned on it: "Build a variation" opens Create with the rule in words
+   (`strategyWords`, `?draft=`) and makes new agents.
 9. **Publish and copy.** Below.
+
+**No idea.** "Just make me money" is `GET /api/lab/strategies`: the five in `OURS`
+(`lib/strategies.ts`), the rules that did best on past games (`close_history_scan.py`) and
+whose odds also moved their way. No model call, and no account needed to see them. The page
+says they may not make money, and that ideas that come from people and are tested can do
+better. It has to keep saying both.
 
 ### What an idea can be today
 
 | kind | markets | conditions | leagues |
 |---|---|---|---|
-| **Pre-match** (`lib/backtest.ts`) | 1X2, Over/Under 2.5 | odds band, favourite/underdog, a named team, rest days, its last game (result and margin), runs (won, unbeaten, lost, winless, up to 10), points in the last 5 overall and at this end, goals scored, conceded and total in the last 5, seasons. On the home or away team, or on "the team" at either end and its opponent (`flatLegs`) | the 33 in `LEAGUES`; Over/Under on 22, because the 11 in `NO_OU_LEAGUES` hold a 1X2 close and nothing else |
-| **Live rule** (`lib/inplaySpec.ts`) | a team to win, the draw, one more goal | team, kick-off odds, minute window, score, pressure, price; exit: hold, sell after a goal, sell at a minute | any fixture on the pressure poll, or named leagues |
-| **Backtest only** | NBA moneyline, spread, total | 2014-15 → 2021-22, consensus close | cannot deploy: no NBA boards here |
+| **Pre-match** (`lib/backtest.ts`) | 1X2, who leads at half-time, Over/Under 2.5 | odds band, favourite/underdog, a named club, rest days, its last game (result and margin), runs (won, unbeaten, lost, winless, up to 10), points in the last 5 overall and at this end, goals scored, conceded and total in the last 5, seasons. On the home or away team, or on "the team" at either end and its opponent (`flatLegs`) | the 33 in `LEAGUES`; Over/Under on 22, because the 11 in `NO_OU_LEAGUES` hold a 1X2 close and nothing else |
+| **Live rule** (`lib/inplaySpec.ts`) | a team to win, the draw, one more goal | the team (a named club, the favourite, the underdog, home, away), kick-off odds, minute window, score, pressure, price; exit: hold, sell after a goal, sell at a minute | any fixture on the pressure poll, or named leagues |
+
+**A club** is one of the 584 in `lib/clubs.json`, under ESPN's name, in 31 leagues (Scottish
+League One and Two have no current list). The model may only write those names, the backtest
+reads each under the spelling our results use, and `agent/clubs.py` finds it in a fixture.
+⚠️ `ingest/build_club_list.py` writes the file. Run it when a season starts, with
+`CURRENT_SEASON` in `lab_strategy_runner.py` and `lib/agents.ts`: until then a promoted club
+is unknown, and a rule on a club that left its league is paused with the reason.
 
 A league joins `LEAGUES`, `PM_COMPETITIONS`, `ESPN_CODE` and the list in
 `refresh_bt_features` together, or "all leagues" counts bets the runner cannot place.
@@ -90,20 +111,20 @@ Five leagues hold closes and stay out for that reason: `rou.1`, `sui.1`, `irl.1`
 `fin.1` answer with a frozen season, `pol.1` with a 504 (2026-10-31). ⚠️ A 200 proves
 nothing: check `leagues[0].season.year`.
 
-Not possible yet, and the model says so: other sports live, corners, cards, BTTS,
-handicaps, half-time markets pre-match, other goal lines, league-table position, cups and
+Not possible yet, and the model says so: other sports, corners, cards, BTTS, handicaps,
+half-time bets during the match, other goal lines pre-match, league-table position, cups and
 European competitions, player-level anything.
 
 🔑 **Widening this language is the most valuable engineering work in the project**,
 because it decides how many people's ideas become agents at all. A new pre-match
-condition has to land in all of: `lib/backtest.ts` (`Spec`, `FILTER_FIELDS`), the prompt
-in `/api/backtest`, `cleanSpec`, `bt_recent_games_fit` in SQL (db/083, read by both
+condition has to land in all of: `lib/backtest.ts` (`Spec`, `TEAM_FIGURES`), the prompt in
+`lib/strategyPrompt.ts`, `cleanStrategy`, `bt_recent_games_fit` in SQL (db/083, read by both
 `run_backtest` and `run_backtest_recent`), `refresh_bt_features` for its column,
 `describeSpec`, and `form_of` / `TEAM_FIGURES` in `agent/lab_strategy_runner.py`. Then
 check parity: the SQL against `form_of` on the same results, and `form_of` over ESPN
-against `matches`. A condition the runner
-cannot read must be in `run_blocker` on BOTH sides, so it tests and honestly refuses
-to deploy rather than trading a different rule.
+against `matches`. A condition the runner cannot read must be refused by `cleanStrategy` and
+paused by the runner (`run_blocker`, and `rule_blocker` for live rules), never traded as a
+different rule.
 
 ### What the runner will not do
 
@@ -116,6 +137,8 @@ Each of these is a way a live trade silently stops being the rule the user teste
   Polymarket lists the market there.
 - Trust Polymarket's title order for home and away. Anything that names a side needs
   ESPN to confirm it, or the fixture is skipped: a side error inverts the bet.
+- Take one club for another. `clubs.py` asks which of the league's clubs a name is, and a tie
+  is nobody: by shared words alone "Paris FC" is a perfect match for "Paris Saint-Germain".
 - Buy into a broken book: spread > 5pp or under $50 of ask depth.
 - Guess a team's form. Everything a rule can ask about a team's recent games is read
   live from ESPN by the backtest's own definitions (`form_of`, league games only, 5
@@ -141,7 +164,8 @@ Public, reachable without an account. `lib/agents.ts` (`listPublished`, `getPubl
 - **Copy** is a snapshot: its own row, its own owner, its own paper trades from the
   moment it runs. The original's record is never shared, and later changes do not
   follow. One live copy per original per user; asking again opens the one they have.
-- **A copy cannot be published.** The Marketplace credits whoever had the idea.
+- **A copy cannot be published**, and neither can one of ours ("Just make me money"). The
+  Marketplace credits whoever had the idea.
 - **Authors** show as `profiles.public_name`, else a stable pseudonym hashed from the
   account id, or NOPREDICTIONS for the operator. 🔑 Never an email. "NOPREDICTIONS" is
   reserved. `AUTHOR_SQL` is the one definition.
@@ -168,8 +192,9 @@ the owner can rename.
    backtest is not a promise. No copy claims an agent makes money: the record says
    whether it did. This project has deleted a form that sent nowhere, a LIVE badge
    above a not-live banner and a "+-1.8%" drawn in green; do not rebuild them.
-2. **The evidence speaks at the moment of decision.** The verdict sits above Deploy,
-   and it reads CLV: money made while the odds never moved your way "looks like luck".
+2. **The evidence speaks at the moment of decision.** The verdict sits on each strategy,
+   under the tick that runs it, and it reads CLV: money made while the odds never moved your
+   way "looks like luck".
 3. **A plain page for someone who bets.** Decimal odds for the operator, the reader's
    own format on the site (`lib/display.ts`, the only place a price becomes text).
    Numbers a bettor uses first; intervals and p-values one fold down, never gone.
@@ -198,21 +223,22 @@ the owner can rename.
 
 ```
 site/                                Next.js 14, Vercel (Root Directory = site)
-  app/page.tsx                       home: the idea box, how it works, top Marketplace agents
-  app/create/                        the builder: page, Clarify, LabResult, InplayResult
+  app/page.tsx · app/create/         the same page: Builder (idea → strategies → run), Past
   app/agent/                         My agents: list, /agent/<id>, AgentView (owner + public modes)
   app/marketplace/                   list, /marketplace/<id>, MarketCard, PublicAgent
   app/account · login · pricing · welcome · terms · privacy · refunds · auth/
-  app/components/                    AppShell, StrategyCard, CopyButton, HomeView, QuotaStrip
+  app/components/                    AppShell, StrategyCard, CopyButton
   app/api/
-    lab/plan · lab/inplay · lab/quick · backtest     idea → strategy (quick = free, no model)
-    agents · agents/[id]                             save, deploy, run, pause, publish, rename, archive
+    lab/strategies                                   idea → strategies (POST); ours, no model (GET)
+    agents · agents/[id]                             start the chosen ones, run, pause, publish, rename, archive
     marketplace · marketplace/[id] · [id]/copy · me  public list and page, copy, the viewer's relation
     me · me/name · stripe/*
   app/lib/
     agents.ts                        every read and write of an agent, scope in the SQL
-    backtest.ts · labRun.ts · labQuick.ts · labQuestions.ts   the pre-match language and test
-    inplaySpec.ts · inplayPrompt.ts  the live language (⚠️ mirrored in lab_inplay_runner.py)
+    strategies.ts · strategyPrompt.ts  one idea → up to five strategies, and the one gate they pass
+    backtest.ts · labRun.ts          the pre-match language, and what past games say
+    inplaySpec.ts                    the live language (⚠️ mirrored in lab_inplay_runner.py)
+    clubs.ts · clubs.json            the clubs a rule can name (also read by agent/clubs.py)
     strategyText.ts                  a spec in words
     plan.ts · planTerms.ts           quota + limits (planTerms is client-safe)
     display.ts                       odds and dates as text, in the reader's own format
@@ -224,6 +250,7 @@ agent/                               Python: the runners and the operator's own 
   lab_inplay_runner.py               live rules, driven by pressure_agent.py's poll
   espn_stats.py                      scoreboard + team_games, no key ⚠️ DO NOT SET A USER-AGENT
   fixture_match.py                   the only way to match team names ⚠️ never by substring
+  clubs.py                           which club of a league a name is, for a rule about one
   db_txn.py                          every daemon's connection: autocommit, no I/O in atomic()
 ingest/                              the data behind the backtest (Stage A daily, see below)
 db/                                  numbered migrations, applied by hand
@@ -259,11 +286,12 @@ cd agent && source ../ingest/.venv/bin/activate
 python lab_strategy_runner.py --once --dry-run
 python lab_strategy_runner.py --spec '{"market":"ou25","side":"over","leagues":null}' --window 1440
 python lab_strategy_runner.py --settle
-python -m pytest tests/test_lab_strategy_runner.py tests/test_lab_inplay_runner.py tests/test_espn_stats.py -q
+python -m pytest tests/test_lab_strategy_runner.py tests/test_lab_inplay_runner.py tests/test_clubs.py tests/test_espn_stats.py -q
 
 # the results behind the backtest (on the server: np-stage-a.timer, daily)
 cd ingest && source .venv/bin/activate
 python stage_a_football_data.py --current-season --refresh --continue-on-error
+python build_club_list.py                # the clubs a rule can name, when a season starts
 ```
 
 ⚠️ **Never `rm -rf .next` while a preview server is running**: `next dev` and `next build`

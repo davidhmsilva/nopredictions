@@ -3383,6 +3383,48 @@ What remains, all traced game by game:
 - A pooled backend on 6543 answered with `default_transaction_read_only = on` while others said
   off, source unknown. A script that writes (a temp table) has to check, and try again.
 
+## One idea, several agents: what was measured (2026-12-22)
+
+The operator's call: the home page asks one thing, one idea becomes up to five agents, the
+person picks which ones run, and someone with no idea can press "Just make me money" and get
+ours.
+
+**A rule about one club needs the league's list of clubs, not a score.** `team_score` answers
+"could these two be the same club?". That is the right question for a fixture, with two names
+and a kick-off to agree on, and the wrong one for a rule on one club: "Paris FC" scores 1.0
+against "Paris Saint-Germain", "RCD Espanyol de Barcelona" 1.0 against "Barcelona". So
+`clubs.json` holds each league's clubs under ESPN's names (584 in 31 leagues) and `clubs.py`
+asks which one of them a name is. A tie is nobody. On real names:
+- Polymarket's next 14 days, full match and half-time: both clubs found on 243 of 243.
+- The live poll, api-football's names, 580 recent fixtures: each club at its right end on
+  555 of 555 of our leagues' games.
+- It confirms sides that shared words could not, so no rule naming a side had ever been able
+  to bet on them: "KRC Genk" is ESPN's Racing Genk, "St. Truidense VV" Sint-Truidense,
+  "Oud-Heverlee Leuven" OH Leuven.
+
+**ESPN's list moves on as soon as a calendar season ends.** On 2026-12-22 `swe.1` already had
+the two promoted clubs in place of Halmstads BK and Degerfors IF, both still "season 2026".
+
+**Half-time result** is a sibling event, "A vs. B - Halftime Result", with three Yes/No markets
+(`soccer_halftime_result`): 114 of 114 had both wins and the draw. `bt_features` holds the
+half-time score and no half-time price, so such a rule is counted, not priced.
+
+**Our five**, at Pinnacle's close, 1 unit a bet, and the same rule running on Polymarket since
+October (#23, #30, #32, #34, #33):
+
+| rule | bets | yield ±95% | CLV | running so far |
+|---|---|---|---|---|
+| Serie A away at 1.70-2.30 | 804 | +14.0% ±6.9 | +0.62% | +1.10u on 25 |
+| Atlético Madrid at home, 2.00 or shorter | 222 | +13.4% ±7.6 | +0.36% | −1.70u on 3 |
+| La Liga home at 1.30-1.50 | 444 | +9.8% ±5.4 | +1.39% | −3.26u on 9 |
+| Galatasaray at home, 2.00 or shorter | 206 | +12.1% ±8.1 | +0.15% | +0.66u on 4 |
+| Serie B draws at 2.70-3.30 | 3,604 | +6.0% ±4.8 | +1.05% | −6.72u on 42 |
+
+⚠️ They were picked as the best of a scan of many, so the past flatters them, and the page says
+so. Running, the five together are at −9.92u on 83 bets: too few to say anything, and not a
+number to advertise. Eredivisie draws at 4.50-7.00 (977 bets, +19.6% ±14.0) stayed out because
+its CLV is −2.53%, which the page itself calls luck.
+
 ## Price Reader: an agent that reads only the price, in every sport (2026-11-06)
 
 The operator's brief: an agent that tries to call a result in any Polymarket sports market, in

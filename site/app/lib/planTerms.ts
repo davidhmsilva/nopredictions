@@ -6,8 +6,8 @@
  *  two numbers that nothing kept equal. Now there is one of each.
  */
 
-/** The one metered thing: building an agent from a user's own words, which
- *  costs a Claude call. Still keyed 'lab' — `usage_events.feature` holds that
+/** The one metered thing: turning an idea in someone's own words into agents,
+ *  which costs a Claude call. Still keyed 'lab' — `usage_events.feature` holds that
  *  string, and renaming it would quietly reset everyone's day. The Wallet's
  *  meter went with the Wallet (2026-10-28). */
 export type MeteredFeature = 'lab'
@@ -19,9 +19,12 @@ export const FREE_DAILY_LIMIT: Record<MeteredFeature, number> = {
 
 /** How many agents a plan may keep and run at once — copies included. The
  *  operator's account is unlimited. Here rather than in lib/agents because the
- *  pricing page prints them, and lib/agents talks to Postgres. */
+ *  pricing page prints them, and lib/agents talks to Postgres.
+ *
+ *  One idea becomes up to five agents (MAX_STRATEGIES), and a free account can run
+ *  all five: running them together is what the product is for. */
 export const AGENT_LIMITS: Record<'free' | 'pro', { saved: number; running: number }> = {
-  free: { saved: 5, running: 1 },
+  free: { saved: 5, running: 5 },
   pro: { saved: 50, running: 10 },
 }
 
