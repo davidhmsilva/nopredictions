@@ -15,6 +15,7 @@ import type { AgentDetail, AgentLearning, AgentOrder, AgentSummary, DriftPositio
 import { dateText, dayTimeText, oddsText, useOddsFormat } from '../lib/display'
 import { EquityChart, StatusBadge, ago, pct, pickOf, settledOf, sinceText, tone, units } from './parts'
 import { StrategyCard } from '../components/StrategyCard'
+import { pastLine, strategyWords } from '../lib/strategyText'
 
 /** Any verdict needs this many settled bets (CLAUDE.md, rule 4). */
 const VERDICT_N = 200
@@ -347,7 +348,8 @@ function Hero({ a, actions, mode, aside }: {
   const interp = a.interpretation && a.interpretation !== a.name && a.interpretation !== a.theory ? a.interpretation : null
   // A rule is what the record was earned on, so it is never edited in place: a
   // changed idea is a new agent, starting from these words on Create.
-  const variation = a.theory ? `/create?draft=${encodeURIComponent(a.theory.slice(0, 500))}` : null
+  const words = a.spec ? strategyWords(a.spec) : a.theory
+  const variation = words ? `/create?draft=${encodeURIComponent(words.slice(0, 500))}` : null
   const copies = a.copies > 0 ? `copied ${a.copies.toLocaleString('en-US')} time${a.copies === 1 ? '' : 's'}` : null
   return (
     <div className="gc-hero">
@@ -386,7 +388,7 @@ function Hero({ a, actions, mode, aside }: {
         </p>
       )}
       {theory && <p className="ag-hero-theory">&ldquo;{theory}&rdquo;</p>}
-      {interp && <p className="ag-hero-theory">Tested as: {interp}</p>}
+      {interp && <p className="ag-hero-theory">{interp}</p>}
       <div className="ag-hero-foot">
         <span>
           {a.n_open > 0 ? `${a.n_open} open · ` : ''}Last bet {ago(a.last_bet_at)}
@@ -405,8 +407,8 @@ function Hero({ a, actions, mode, aside }: {
                 Run it
               </button>
             )}
-            {/* A copy stays private: the Marketplace credits whoever had the idea. */}
-            {a.copied_from == null && (
+            {/* A copy and one of ours stay private: the Marketplace credits whoever had the idea. */}
+            {a.copied_from == null && a.theory != null && (
               <button className="np-btn" disabled={actions.busy} onClick={() => actions.onPublish(!a.is_public)}>
                 {a.is_public ? 'Unpublish' : 'Publish'}
               </button>
@@ -533,7 +535,9 @@ export function AgentView({
         <section className="gc-section">
           <h2 className="gc-h2">What history said</h2>
           <p className="gc-quiet">
-            {bt.stats.n > 0 ? (
+            {!('stats' in bt) ? (
+              pastLine(bt, (d) => oddsText(d, fmt))
+            ) : bt.stats.n > 0 ? (
               <>
                 Replayed over past seasons before it was saved:{' '}
                 <span className="np-num">{bt.stats.n.toLocaleString('en-US')}</span> bets, yield{' '}

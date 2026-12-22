@@ -46,8 +46,8 @@ function safeNext(raw: string | null): string {
 
 /** What the account is for. Every line is something that exists today. */
 const REASONS: { k: string; v: string }[] = [
-  { k: 'Create', v: 'Three agents a day from your own words: the AI writes the strategy and tests it over 111,475 real matches.' },
-  { k: 'Run', v: 'Five agents kept, one running, paper-trading the games that fit at real Polymarket prices.' },
+  { k: 'Create', v: 'Three ideas a day, in your own words. The AI turns each one into up to five agents, and you choose which ones run.' },
+  { k: 'Run', v: 'Five agents at the same time, paper-trading the games that fit at real Polymarket prices.' },
   { k: 'Copy', v: 'Any agent on the Marketplace, into your account, in one press.' },
 ]
 

@@ -1,5 +1,5 @@
 /** A pre-match agent's strategy, in words: what it backs, which games it
- *  takes, where it looks, and how it places the bet.
+ *  takes, and where it looks.
  *
  *  This is the step the app exists for — the user's idea turned into a rule
  *  they can read — so it is built from the SPEC, field by field, never from
@@ -10,8 +10,9 @@
  *  their own format.
  */
 
-import { LEAGUES, NO_OU_LEAGUES, RUN_CAP, isNbaMarket, isRelative, seasonName, type Spec } from './backtest'
-import { inplayBuyText, isInplaySpec, type InplaySpec } from './inplaySpec'
+import { LEAGUES, NO_OU_LEAGUES, RUN_CAP, isRelative, leagueName, seasonName, type Spec } from './backtest'
+import { describeInplay, inplayBuyText, isInplaySpec, type InplaySpec } from './inplaySpec'
+import type { NoPast, PastHalfTimes } from './labRun'
 
 export interface StrategyText {
   /** What it backs, as one line. */
@@ -20,8 +21,6 @@ export interface StrategyText {
   when: string[]
   /** Where it looks. */
   where: string
-  /** How, when and at what stake it bets. */
-  how: string
 }
 
 const LEAGUE_NAME = new Map<string, string>(LEAGUES.map((l) => [l.code, `${l.name} (${l.country})`]))
@@ -32,26 +31,17 @@ function subject(s: Spec): string {
 }
 
 function bet(s: Spec): string {
+  const does = s.market === 'ht' ? 'be leading at half-time' : 'win'
   if (s.side === 'team') {
     const who = subject(s)
-    const line = `${who.charAt(0).toUpperCase()}${who.slice(1)} to`
-    return s.market === 'nba_spread' ? `${line} cover the spread, home or away` : `${line} win, home or away`
+    return `${who.charAt(0).toUpperCase()}${who.slice(1)} to ${does}, home or away`
   }
-  if (s.side === 'opponent') {
-    return s.market === 'nba_spread' ? `Whoever plays ${subject(s)} to cover the spread` : `Whoever plays ${subject(s)} to win`
-  }
-  switch (s.market) {
-    case '1x2':
-      return s.side === 'home' ? 'The home team to win' : s.side === 'away' ? 'The away team to win' : 'The draw'
-    case 'ou25':
-      return s.side === 'over' ? 'Over 2.5 goals in the match' : 'Under 2.5 goals in the match'
-    case 'nba_ml':
-      return `The ${s.side} team to win the game (moneyline)`
-    case 'nba_spread':
-      return `The ${s.side} team to cover the spread`
-    case 'nba_total':
-      return s.side === 'over' ? 'Over the total points line' : 'Under the total points line'
-  }
+  if (s.side === 'opponent') return `Whoever plays ${subject(s)} to ${does}`
+  if (s.side === 'home' && s.home_team) return `${s.home_team} to ${does}, at home`
+  if (s.side === 'away' && s.away_team) return `${s.away_team} to ${does}, away from home`
+  if (s.market === 'ou25') return `${s.side === 'over' ? 'Over' : 'Under'} 2.5 goals in the match`
+  if (s.side === 'draw') return s.market === 'ht' ? 'Level at half-time' : 'The draw'
+  return `The ${s.side} team to ${does}`
 }
 
 /** "between a and b", "a or more", "b or fewer" — null when neither bound. */
@@ -148,7 +138,6 @@ function teamLines(s: Spec, prefix: TeamPrefix, who: string): string[] {
 const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1)
 
 export function describeSpec(s: Spec, odds: (decimal: number) => string): StrategyText {
-  const nba = isNbaMarket(s.market)
   const when: string[] = []
   const relative = isRelative(s)
   const team = cap(subject(s))
@@ -160,8 +149,9 @@ export function describeSpec(s: Spec, odds: (decimal: number) => string): Strate
   } else if (s.fav_status && (s.side === 'home' || s.side === 'away')) {
     when.push(`${backed(s).replace(/^t/, 'T')} is the ${s.fav_status === 'favorite' ? 'favourite' : 'underdog'}`)
   }
-  if (s.home_team) when.push(`Home team: ${s.home_team}`)
-  if (s.away_team) when.push(`Away team: ${s.away_team}`)
+  // The club it backs is already in the bet.
+  if (s.home_team && s.side !== 'home') when.push(`Home team: ${s.home_team}`)
+  if (s.away_team && s.side !== 'away') when.push(`Away team: ${s.away_team}`)
   // Team lists: Create never writes them, but the runner obeys them and some of
   // the operator's agents have them, so an agent copied from the Marketplace must
   // not read as broader than it is.
@@ -174,42 +164,12 @@ export function describeSpec(s: Spec, odds: (decimal: number) => string): Strate
   }
 
   const o = range(s.odds_min, s.odds_max, odds, { more: 'or longer', less: 'or shorter' })
-  if (o) when.push(`The odds are ${o}`)
+  if (o) when.push(`The${s.market === 'ht' ? ' half-time' : ''} odds are ${o}`)
 
-  if (!nba) {
-    when.push(...teamLines(s, 'home', 'The home team'))
-    when.push(...teamLines(s, 'away', 'The away team'))
-    when.push(...teamLines(s, 'team', team))
-    when.push(...teamLines(s, 'opp', 'Its opponent'))
-  } else {
-    const rest = (who: string, lo?: number | null, hi?: number | null) => {
-      const r = range(lo, hi)
-      if (r) when.push(`${who} had ${r} days of rest`)
-    }
-    const people: [TeamPrefix, string][] = [['home', 'The home team'], ['away', 'The away team'], ['team', team], ['opp', 'Its opponent']]
-    for (const [prefix, who] of people) rest(who, ...bounds(s, prefix, 'rest_days'))
-    if (s.game_type === 'regular') when.push('Regular season games only')
-    if (s.game_type === 'playoff') when.push('Play-off games only')
-    // The home team's spread is negative when it is favoured.
-    if (s.spread_max != null && s.spread_max < 0 && s.spread_min == null) {
-      when.push(`The home team is favoured by ${-s.spread_max} points or more`)
-    } else if (s.spread_min != null && s.spread_min > 0 && s.spread_max == null) {
-      when.push(`The home team is an underdog by ${s.spread_min} points or more`)
-    } else {
-      const r = range(s.spread_min, s.spread_max, (v) => (v > 0 ? `+${v}` : String(v)), { more: 'or higher', less: 'or lower' })
-      if (r) when.push(`The home team's spread is ${r}`)
-    }
-    const total = range(s.total_min, s.total_max, String, { more: 'or more', less: 'or less' })
-    if (total) when.push(`The points total is ${total}`)
-    for (const [prefix, who] of people) {
-      const [wl, wh] = bounds(s, prefix, 'form_w5')
-      const w = range(wl, wh)
-      if (w) when.push(`${who} won ${w} of its last 5 games`)
-      const [pl, ph] = bounds(s, prefix, 'avg_tp5')
-      const p = range(pl, ph, oneDp, { more: 'or more', less: 'or less' })
-      if (p) when.push(`${who}'s last 5 games averaged ${p} total points`)
-    }
-  }
+  when.push(...teamLines(s, 'home', s.home_team ?? 'The home team'))
+  when.push(...teamLines(s, 'away', s.away_team ?? 'The away team'))
+  when.push(...teamLines(s, 'team', team))
+  when.push(...teamLines(s, 'opp', 'Its opponent'))
 
   if (s.season_start != null || s.season_end != null) {
     const season = (y: number) => seasonName(y, s.leagues)
@@ -222,22 +182,14 @@ export function describeSpec(s: Spec, odds: (decimal: number) => string): Strate
     when.push(`Seasons ${r}`)
   }
 
-  const where = nba
-    ? 'The NBA'
-    : s.leagues?.length
-      ? s.leagues.map((c) => LEAGUE_NAME.get(c) ?? c).join(', ')
-      : s.market === 'ou25'
-        ? `Every league with Over/Under prices — ${LEAGUES.length - NO_OU_LEAGUES.size} competitions`
-        : `Every league we cover — ${LEAGUES.length} competitions`
+  const where = s.leagues?.length
+    ? s.leagues.map((c) => LEAGUE_NAME.get(c) ?? c).join(', ')
+    : s.market === 'ou25'
+      ? `Every league with Over/Under prices — ${LEAGUES.length - NO_OU_LEAGUES.size} competitions`
+      : `Every league we cover — ${LEAGUES.length} competitions`
 
-  const how = nba
-    ? 'Backtest only for now: there are no NBA games for an agent to trade on this rule yet.'
-    : 'One paper bet of 1 unit per game, on Polymarket, in the 45 minutes before kick-off, at the price on offer.'
-
-  return { bet: bet(s), when, where, how }
+  return { bet: bet(s), when, where }
 }
-
-const SHORT_LEAGUE = new Map<string, string>(LEAGUES.map((l) => [l.code, l.name]))
 
 /** The strategy in one line, for a card: what it backs and where — or, for a
  *  live rule, what it buys during the match. */
@@ -248,13 +200,41 @@ export function strategyLine(spec: Spec | InplaySpec | null, odds: (decimal: num
     return `${b.charAt(0).toUpperCase()}${b.slice(1)}, during the match`
   }
   const t = describeSpec(spec, odds)
-  const where = isNbaMarket(spec.market)
-    ? 'NBA'
-    : spec.leagues?.length
-      ? spec.leagues.length > 2
-        ? `${spec.leagues.length} leagues`
-        : spec.leagues.map((c) => SHORT_LEAGUE.get(c) ?? c).join(' · ')
-      : 'every league'
+  const where = spec.leagues?.length
+    ? spec.leagues.length > 2
+      ? `${spec.leagues.length} leagues`
+      : spec.leagues.map(leagueName).join(' · ')
+    : 'every league'
   const more = t.when.length ? ` · ${t.when.length} condition${t.when.length === 1 ? '' : 's'}` : ''
   return `${t.bet} · ${where}${more}`
+}
+
+/** The whole rule as sentences, for someone to change on Create ("Build a variation").
+ *  One idea makes several agents, so the idea does not say which of them this one is.
+ *  Decimal odds: the text goes back to the model, not to a reader's preference. */
+export function strategyWords(spec: Spec | InplaySpec): string {
+  if (isInplaySpec(spec)) return describeInplay(spec).summary
+  const t = describeSpec(spec, (d) => d.toFixed(2))
+  return [t.bet, ...t.when, t.where].join('. ')
+}
+
+/** "2012–2026", from the first and last game of a past. */
+export function yearsText(from: string | null, to: string | null): string {
+  const [a, b] = [from, to].map((d) => (d ? new Date(d).getUTCFullYear() : null))
+  return a === b ? String(a ?? '') : `${a}–${b}`
+}
+
+/** What past games say about a rule they cannot backtest. They hold the half-time score
+ *  and no half-time price, so how often it came in is known and what it made is not. */
+export function pastLine(p: PastHalfTimes | NoPast, odds: (decimal: number) => string): string {
+  if (p.kind === 'none') {
+    return p.why === 'live'
+      ? 'A bet made during the match cannot be replayed on past games. The record it builds is the test.'
+      : 'This club is new to its league here, so there are no past games to test this on.'
+  }
+  if (!p.n) return 'No past game fitted this rule.'
+  const [hits, n] = [p.hits, p.n].map((x) => x.toLocaleString('en-US'))
+  const often = `It came in ${hits} times in ${n} past games, ${yearsText(p.from, p.to)} (${Math.round((p.hits / p.n) * 100)}%)`
+  const needs = p.hits ? `, so it pays at odds better than ${odds(p.n / p.hits)}` : ''
+  return `${often}${needs}. We hold no half-time odds, so what it would have made is not known.`
 }
