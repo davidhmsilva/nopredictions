@@ -35,7 +35,14 @@ else the market maximum. The fitted coefficients come from the Pinnacle years.
 any other league reads 0 on every shots term, which the model would take as
 "even" — so nothing outside those leagues is priced.
 
-    python close_model.py --train          # fit on every Pinnacle season, write close_model.json
+Two fits of the same inputs. v1 (close_model.json) is a logistic on the match
+RESULT, kept for the research that reads it. v2 (close_model_move.json, what
+close_maker_agent runs since 2026-12-27) is a linear regression of the price's
+own MOVE, logit(close) - logit(pre-close): the quantity the agent bets on. Both
+fitted on Pinnacle < 2024 and scored on Polymarket's T-24h -> close, at the same
+387 bets: v1 +0.56pp CI[+0.25,+0.84], v2 +1.13pp CI[+0.82,+1.43].
+
+    python close_model.py --train          # fit on every Pinnacle season, write both files
     python close_model.py --evaluate       # walk-forward: log loss, move R², CLV; + Polymarket
     python close_model.py --evaluate-tm    # research: + Transfermarkt congestion and XI value
     python close_model.py --teams          # rebuild the team-state cache the agent reads
@@ -65,7 +72,8 @@ import db_txn                                                      # noqa: E402
 log = logging.getLogger("close_model")
 
 DATABASE_URL = os.getenv("DATABASE_URL")
-MODEL_PATH = os.path.join(HERE, "close_model.json")
+MODEL_PATH = os.path.join(HERE, "close_model.json")            # v1, fitted on results
+MOVE_PATH = os.path.join(HERE, "close_model_move.json")        # v2, fitted on the move
 STATES_PATH = os.path.join(HERE, "data", "close_model_teams.json")
 
 STATS_LEAGUES = frozenset({
@@ -221,10 +229,24 @@ def fit(rows: pd.DataFrame, features: list[str] = FEATURES):
     return LogisticRegression(C=1.0, max_iter=1000).fit(rows[cols].values, rows.y.values), cols
 
 
+def fit_move(rows: pd.DataFrame, features: list[str] = FEATURES):
+    """Linear regression of the pre-close -> close move, in logits."""
+    from sklearn.linear_model import LinearRegression
+    cols = ["l0"] + features
+    r = rows[rows.move.notna()]
+    return LinearRegression().fit(r[cols].values, r.move.values), cols
+
+
+def move_gap(m, cols: list[str], d: pd.DataFrame) -> np.ndarray:
+    """Expected close minus the price now, in probability."""
+    return sigmoid(d.l0.values + m.predict(d[cols].values)) - sigmoid(d.l0.values)
+
+
 def train(conn) -> dict:
     f, _ = walk(load_matches(conn))
     rows = side_rows(f)
     rows = rows[rows.cl_bk == BK_PIN_CLOSE]          # the Pinnacle years only
+    train_move(rows)
     m, cols = fit(rows)
     spec = {
         "version": 1, "trained_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -240,17 +262,37 @@ def train(conn) -> dict:
     return spec
 
 
-def load_model() -> dict:
-    with open(MODEL_PATH) as fh:
+def train_move(rows: pd.DataFrame) -> dict:
+    m, cols = fit_move(rows)
+    spec = {
+        "version": 2, "target": "move",
+        "trained_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "hypothesis": "H-STATS-CLOSE", "features": cols,
+        "coef": [round(float(c), 6) for c in m.coef_], "intercept": round(float(m.intercept_), 6),
+        "alpha": ALPHA, "min_games": MIN_GAMES, "rest_cap": REST_CAP,
+        "seasons": [int(rows.season.min()), int(rows.season.max())], "n_rows": int(rows.move.notna().sum()),
+        "leagues": sorted(STATS_LEAGUES),
+    }
+    with open(MOVE_PATH, "w") as fh:
+        json.dump(spec, fh, indent=1)
+    log.info(f"move model trained on {spec['n_rows']:,} side-rows → {MOVE_PATH}")
+    return spec
+
+
+def load_model(path: str = MODEL_PATH) -> dict:
+    with open(path) as fh:
         return json.load(fh)
 
 
 def predict(spec: dict, l0: float, x: dict[str, float]) -> float:
     """The model's probability for one side: its own price logit `l0`, and the
-    (side − other) differences in `x`, keyed like FEATURES."""
+    (side − other) differences in `x`, keyed like FEATURES. A spec whose target
+    is the move forecasts a change, which is added to the price it starts from."""
     z = spec["intercept"]
     for name, c in zip(spec["features"], spec["coef"]):
         z += c * (l0 if name == "l0" else x[name])
+    if spec.get("target") == "move":
+        z += l0
     return float(sigmoid(z))
 
 
@@ -418,6 +460,15 @@ def evaluate_pm(conn, rows: pd.DataFrame, f: pd.DataFrame, features: list[str] =
             continue
         lo, hi = _boot(b.mv.values * 100, b.event_id.values)
         print(f"  model says PM >= {thr*100:.0f}pp too long: n={len(b):4d}  PM moved {b.mv.mean()*100:+.2f}pp [{lo:+.2f},{hi:+.2f}]")
+    r, rc = fit_move(rows[rows.season < 2024], features)
+    j["gap2"] = move_gap(r, rc, j)
+    n = int((j.gap >= 0.02).sum())
+    for label, b in ((f"top {n}, as many as the results model bets", j.nlargest(n, "gap2")),
+                     (">= 1pp", j[j.gap2 >= 0.01])):
+        if len(b) < 15:
+            continue
+        lo, hi = _boot(b.mv.values * 100, b.event_id.values)
+        print(f"  MOVE model, {label}: n={len(b):4d}  PM moved {b.mv.mean()*100:+.2f}pp [{lo:+.2f},{hi:+.2f}]")
 
 
 # ── research: Transfermarkt congestion and XI value ──────────────────────────

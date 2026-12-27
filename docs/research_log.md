@@ -2979,6 +2979,39 @@ not one.
 ⚠️ `mres` uses Betfair's close after 2026-01-15 (Pinnacle gone from
 Football-Data); the coefficients are from the Pinnacle years.
 
+### obs_version 2: the forecast is fitted on the move (2026-12-27)
+
+**v1's record, 157 bids over 11 weeks.** 109 filled: close − bid **+0.36pp**,
+P&L −1.9u, which says nothing yet. 48 never filled: close − bid +3.14pp, their mid
+moved +2.68pp. Over all bids the mid moved about +0.8pp our way. The forecast points
+the right way; the fills are the bids where it did not.
+
+**What was wrong.** v1 is a logistic on the match RESULT, and its distance from
+the price was read as a forecast of the close. v2 regresses the move itself,
+logit(close) − logit(pre-close), on the same inputs. Fitted on Pinnacle < 2024,
+scored on Polymarket's T−24h mid → close, at the same number of bets:
+
+| | v1 (result, gap ≥ 2pp) | v2 (move, same n) |
+|---|---|---|
+| all, n=387 | +0.56pp [+0.25,+0.84] | **+1.13pp [+0.82,+1.43]** |
+| season 2025, n=279 | +0.65 | +1.10 |
+| season 2026, n=103 | +0.29 [−0.35,+0.95] | +1.08 [+0.39,+1.78] |
+
+Paired difference +0.57pp CI[+0.17,+0.95]. `close_model_move.json`, gap ≥ 1pp
+(n=351 on the same history, +1.16pp). v1's file stays: `pm_prematch_flow.py` reads it.
+
+⚠️ **Not shown: that v2's FILLS pay.** Rescoring v1's own 157 bids does not separate
+the two (v2 ≥ 1pp: 24 fills, +0.69pp ±1.11; below: 85 fills, +0.28 ±0.60), and those
+bids were chosen by v1. In a coarse replay on the 24h/6h/1h/close mids, filled bids
+close below the bid under both models (v1 −1.11pp, v2 −0.82pp). That replay counts
+the close itself as a chance to fill, so it is harsher than the live record. v2's own
+filled rows decide.
+
+**Tried and left out**, same replay, v2's picks: bidding 1-3pp deeper, re-quoting
+at 6h, and entering only at 6h lose the same or more per fill. Cancelling after a
+drop has no support either: picks that had fallen ≥ 1pp by 6h then rose +0.68pp
+±0.57 to the close.
+
 ## Strategy factory — thousands of specs, out of sample, paper bots (2026-09-13)
 
 By the user's direction: stop testing one hypothesis at a time. A strategy is a
