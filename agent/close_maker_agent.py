@@ -35,6 +35,14 @@ filled-vs-unfilled gap measures that directly (finding-maker-adverse-selection
 found -7pp pre-match on a model that did not update; this is a different
 signal, and the reason to measure rather than assume).
 
+obs_version 2 (2026-12-27): the forecast is close_model's MOVE fit (v2), and the
+gap that posts a bid is 1pp instead of 2. v1 was fitted on match results; at the
+same number of bets on Polymarket's history the move fit picks sides that moved
++1.13pp to the close against +0.56pp. The two thresholds post about as often.
+v1's record: 109 fills, close - bid +0.36pp, while the 48 that never filled
+moved +2.7pp. The forecast was right and the fills were the wrong ones, so
+whether v2 pays is still decided by its own filled rows.
+
 Verdict gate: CLV first (close mid − bid on filled rows, tens to hundreds of
 fills), then results (thousands). Never pool obs_versions.
 
@@ -83,10 +91,11 @@ ESPN = "https://site.api.espn.com/apis/site/v2/sports/soccer"
 STRATEGY_NAME = "Close Forecast — maker bids"
 OWNER_FROM = "NFL Every Game"      # the new strategy is owned by whoever owns this one
 HYPOTHESIS_PREFIX = "H-STATS-CLOSE"
-OBS_VERSION = 1
+OBS_VERSION = 2           # what each version ran: the module docstring
+MODEL_NAME = "close_model v2 (move)"
 
 WINDOW_MIN_H, WINDOW_MAX_H = 3.0, 30.0
-GAP_MIN = 0.02            # model − normalised mid; the tested threshold
+GAP_MIN = 0.01            # expected close − normalised mid; ~ as many bets as v1's 2pp
 TICK = 0.01
 MAX_SPREAD = 0.04         # on the side we bid; wider and the mid is not a price
 MAX_LEG_SPREAD = 0.06     # on the other two legs, which only feed the normalisation
@@ -344,11 +353,27 @@ def _conn():
     return db_txn.connect(DATABASE_URL)
 
 
+def _rules_now() -> dict:
+    return {"venue": "polymarket", "sport": "soccer", "phase": "paper-only", "execution": "maker",
+            "self_settling": True, "obs_version": OBS_VERSION, "model": MODEL_NAME,
+            "window_h": [WINDOW_MIN_H, WINDOW_MAX_H], "gap_min": GAP_MIN, "max_spread": MAX_SPREAD,
+            "min_depth_usd": MIN_DEPTH_USD, "stake_u": STAKE_U, "leagues": sorted(cm.STATS_LEAGUES)}
+
+
+THEORY = (f"Forecast where each 1X2 price will close from team statistics plus the price "
+          f"itself, and post a bid on Polymarket where the price sits at least {GAP_MIN * 100:.0f}pp below "
+          f"that forecast a day before kick-off.")
+
+
 def ensure_strategy(conn) -> int:
     with conn.cursor() as cur:
         cur.execute("SELECT id FROM strategies WHERE name = %s", (STRATEGY_NAME,))
         row = cur.fetchone()
         if row:
+            # the rules say what runs now; the version a bid was posted under is on the bid
+            cur.execute("""UPDATE strategies SET rules = rules || %s::jsonb, theory = %s
+                            WHERE id = %s AND (rules->>'obs_version') IS DISTINCT FROM %s""",
+                        (json.dumps(_rules_now()), THEORY, row[0], str(OBS_VERSION)))
             return row[0]
         cur.execute("SELECT id FROM research_hypotheses WHERE title LIKE %s ORDER BY id LIMIT 1",
                     (HYPOTHESIS_PREFIX + "%",))
@@ -358,15 +383,7 @@ def ensure_strategy(conn) -> int:
             VALUES (%s, %s, %s::jsonb, 'agent', 'running', %s,
                     (SELECT owner_id FROM strategies WHERE name = %s))
             RETURNING id""", (
-            hyp[0] if hyp else None, STRATEGY_NAME, json.dumps({
-                "venue": "polymarket", "sport": "soccer", "phase": "paper-only", "execution": "maker",
-                "self_settling": True, "obs_version": OBS_VERSION, "model": "close_model v1",
-                "window_h": [WINDOW_MIN_H, WINDOW_MAX_H], "gap_min": GAP_MIN, "max_spread": MAX_SPREAD,
-                "min_depth_usd": MIN_DEPTH_USD, "stake_u": STAKE_U, "leagues": sorted(cm.STATS_LEAGUES),
-            }),
-            "Forecast where each 1X2 price will close from team statistics plus the price "
-            "itself, and post a bid on Polymarket where the price sits at least 2pp below "
-            "that forecast a day before kick-off.", OWNER_FROM))
+            hyp[0] if hyp else None, STRATEGY_NAME, json.dumps(_rules_now()), THEORY, OWNER_FROM))
         sid = cur.fetchone()[0]
     log.info(f"created strategy '{STRATEGY_NAME}' id={sid}")
     return sid
@@ -397,9 +414,11 @@ def write_trade(conn, sid: int, o: dict, filled_at: datetime) -> int:
     mins = (o["kickoff"] - filled_at).total_seconds() / 60
     meta = {"event_slug": o["event_slug"], "home": o["home_name"], "away": o["away_name"],
             "token_id": o["token_id"], "side": o["side"], "league": o["league"], "sport": "soccer"}
-    src = {"kind": "maker", "model": "close_model v1", "model_q": round(q, 5),
+    # a bid posted before a version change fills under the version that posted it
+    ver = int(o["obs_version"])
+    src = {"kind": "maker", "model": MODEL_NAME if ver == OBS_VERSION else f"close_model v{ver}", "model_q": round(q, 5),
            "gap_pp": round(float(o["gap"]) * 100, 2), "fill_rule": o["fill_rule"],
-           "minutes_to_ko": round(mins, 1), "obs_version": OBS_VERSION, "order_id": o["id"]}
+           "minutes_to_ko": round(mins, 1), "obs_version": ver, "order_id": o["id"]}
     reasoning = (
         f"MAKER BID — {o['title']}, kick-off {o['kickoff']:%Y-%m-%d %H:%M}Z. {o['team_name']} to win: "
         f"model {q:.3f} ({1 / q:.2f}) against the venue's mid {float(o['p_' + o['side']]):.3f}, "
@@ -536,7 +555,7 @@ def price_fixture(f: Fixture, books: dict[str, dict | None], spec: dict, states:
 def run_once(dry_run: bool = False) -> None:
     now = datetime.now(timezone.utc)
     conn = _conn()
-    spec = cm.load_model()
+    spec = cm.load_model(cm.MOVE_PATH)
     states = cm.load_states(conn)
     sid = None if dry_run else ensure_strategy(conn)
 
@@ -681,19 +700,22 @@ def settle() -> int:
 def report() -> None:
     conn = _conn()
     with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-        cur.execute("""SELECT o.status, count(*) AS n,
+        cur.execute("""SELECT o.obs_version, o.status, count(*) AS n,
                               avg(o.gap) * 100 AS gap_pp,
                               avg(o.close_mid - o.bid_price) * 100 AS close_minus_bid_pp,
+                              1.96 * stddev_samp(o.close_mid - o.bid_price) * 100
+                                   / nullif(sqrt(count(o.close_mid)), 0)::numeric AS close_minus_bid_ci,
                               avg(o.close_mid - (o.pm_bid + o.pm_ask) / 2) * 100 AS mid_move_pp,
                               count(o.payout) AS settled,
                               avg(o.payout - o.bid_price) * 100 AS result_minus_bid_pp
                          FROM close_maker_orders o JOIN strategies s ON s.id = o.strategy_id
-                        WHERE s.name = %s GROUP BY 1 ORDER BY 1""", (STRATEGY_NAME,))
+                        WHERE s.name = %s GROUP BY 1, 2 ORDER BY 1, 2""", (STRATEGY_NAME,))
         rows = cur.fetchall()
-    print(f"{STRATEGY_NAME} — orders by status (pp of price)")
+    print(f"{STRATEGY_NAME} — orders by version and status (pp of price)")
     for r in rows:
-        print(f"  {r['status']:9s} n={r['n']:4d}  gap {r['gap_pp'] or 0:+.2f}  close−bid "
-              f"{r['close_minus_bid_pp'] if r['close_minus_bid_pp'] is not None else float('nan'):+.2f}  "
+        print(f"  v{r['obs_version']} {r['status']:9s} n={r['n']:4d}  gap {r['gap_pp'] or 0:+.2f}  close−bid "
+              f"{r['close_minus_bid_pp'] if r['close_minus_bid_pp'] is not None else float('nan'):+.2f}"
+              f" ±{r['close_minus_bid_ci'] if r['close_minus_bid_ci'] is not None else float('nan'):.2f}  "
               f"mid move {r['mid_move_pp'] if r['mid_move_pp'] is not None else float('nan'):+.2f}  "
               f"settled {r['settled']}  result−bid "
               f"{r['result_minus_bid_pp'] if r['result_minus_bid_pp'] is not None else float('nan'):+.2f}")

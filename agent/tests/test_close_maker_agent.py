@@ -52,10 +52,58 @@ def test_predict_is_the_price_when_the_model_is_neutral():
     assert abs(cm.predict(spec, float(cm.logit(0.4)), x) - 0.4) < 1e-9
 
 
+def test_a_move_model_forecasts_a_change_from_the_price():
+    flat = {"target": "move", "features": ["l0"] + cm.FEATURES, "intercept": 0.0,
+            "coef": [0.0] * (1 + len(cm.FEATURES))}
+    x = {k: 0.0 for k in cm.FEATURES}
+    l0 = float(cm.logit(0.4))
+    assert abs(cm.predict(flat, l0, x) - 0.4) < 1e-9                       # no move: the price itself
+    assert abs(cm.predict({**flat, "intercept": 0.1}, l0, x) - cm.sigmoid(l0 + 0.1)) < 1e-9
+
+
+def test_the_agent_runs_the_move_model_with_the_live_feature_names():
+    spec = cm.load_model(cm.MOVE_PATH)
+    assert spec["target"] == "move" and spec["version"] == ag.OBS_VERSION
+    x = {k: 0.0 for k in cm.FEATURES if k != "is_home"}
+    q_h, q_a = cm.fair_pair(spec, x, 0.45, 0.28)
+    assert abs(q_h - 0.45) < 0.03 and abs(q_a - 0.28) < 0.03               # a move, not a new price
+    chased = cm.fair_pair(spec, {**x, "x_mres": 1.0}, 0.45, 0.28)[0]
+    assert chased < q_h                                                    # recent luck is given back
+
+
+def test_the_move_fit_recovers_a_planted_move():
+    rng = np.random.default_rng(0)
+    d = pd.DataFrame(rng.normal(size=(500, 1 + len(cm.FEATURES))), columns=["l0"] + cm.FEATURES)
+    d["move"] = 0.05 * d.x_sot_f - 0.02
+    m, cols = cm.fit_move(d)
+    assert abs(dict(zip(cols, m.coef_))["x_sot_f"] - 0.05) < 1e-9 and abs(m.intercept_ + 0.02) < 1e-9
+    assert np.allclose(cm.move_gap(m, cols, d), cm.sigmoid(d.l0 + d.move) - cm.sigmoid(d.l0))
+
+
+def test_a_bid_fills_under_the_version_that_posted_it(monkeypatch):
+    import contextlib
+    import json
+    log = []
+
+    class Cur(_Cur):
+        def fetchone(self):
+            return (7,)
+
+    class Conn:
+        def cursor(self, **kw):
+            return Cur(log)
+    monkeypatch.setattr(ag.db_txn, "atomic", lambda c: contextlib.nullcontext())
+    o = _order(NOW + timedelta(hours=5), obs_version=1, model_q=0.27, gap=0.025, event_slug="s", side="home",
+               home_name="Metz", away_name="B", league="FRA-L1", fill_rule="ask_at_bid", title="t", p_home=0.245)
+    ag.write_trade(Conn(), 1, o, NOW)
+    src = next(json.loads(p[7]) for s, p in log if s.startswith("INSERT INTO paper_trades"))
+    assert src["obs_version"] == 1 and src["model"] == "close_model v1"
+
+
 def test_bid_improves_by_a_tick_only_when_there_is_room():
     assert ag.bid_price({"bid": 0.40, "ask": 0.43}, q=0.45) == 0.41
     assert ag.bid_price({"bid": 0.40, "ask": 0.41}, q=0.45) == 0.40
-    assert ag.bid_price({"bid": 0.40, "ask": 0.43}, q=0.425) is None     # within 2pp of the model
+    assert ag.bid_price({"bid": 0.40, "ask": 0.43}, q=0.415) is None     # within 1pp of the forecast
 
 
 def _bk(bid, ask, depth=500.0):
@@ -77,7 +125,7 @@ def test_choose_takes_the_bigger_gap_and_respects_the_book():
     p = ag.normalised(books)
     side, price, _ = ag.choose({"home": p["home"] + 0.03, "away": p["away"] + 0.025}, p, books)
     assert side == "home" and price == 0.41          # two ticks wide: improve by one
-    assert ag.choose({"home": p["home"] + 0.01, "away": p["away"]}, p, books) is None
+    assert ag.choose({"home": p["home"] + 0.005, "away": p["away"]}, p, books) is None
     thin = {**books, "home": _bk(0.40, 0.42, depth=10.0)}
     side, _, _ = ag.choose({"home": p["home"] + 0.05, "away": p["away"] + 0.03}, p, thin)
     assert side == "away"
