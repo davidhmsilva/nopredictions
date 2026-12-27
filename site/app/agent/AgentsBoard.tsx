@@ -141,10 +141,9 @@ export function AgentsBoard({ agents, limits }: { agents: AgentSummary[]; limits
 
       {agents.length === 0 ? (
         <div className="ag-empty">
-          <b>No agents yet.</b> Describe an idea — &ldquo;back home favourites in La Liga after a
-          loss&rdquo;, &ldquo;overs when both teams scored last time&rdquo; — and the AI turns it into
-          a strategy, shows what it would have made, and deploys it. Or copy an agent someone
-          already runs.
+          <b>No agents yet.</b> Say what you believe — &ldquo;Barcelona will win everything this
+          year&rdquo; — and the AI turns it into up to five agents that bet on it. You choose which
+          ones run. Or copy an agent someone already runs.
           <div className="ag-cta-row">
             <Link href="/create" className="np-btn np-btn-primary">Create an agent →</Link>
             <Link href="/marketplace" className="np-btn">Browse the Marketplace</Link>

@@ -21,8 +21,8 @@
  *     key might one day be granted around — db/050 removes the public read of
  *     strategies and paper_trades altogether.
  *
- *  🔑 The backtest stored with a saved agent is RECOMPUTED here from the spec,
- *     never accepted from the browser. A marketplace that ranks on numbers a
+ *  🔑 What past games said, stored with a saved agent, is COMPUTED here from the
+ *     spec, never accepted from the browser. A marketplace that ranks on numbers a
  *     client posted is a form anyone can fill in. A copy carries its
  *     original's stored backtest, which this file wrote in the first place.
  *
@@ -32,43 +32,34 @@
  */
 
 import { getSql } from './db'
-import {
-  FILTER_FIELDS,
-  LEAGUE_CODES,
-  computeStats,
-  isNbaMarket,
-  namesItsTeam,
-  verdict,
-  type Spec,
-  noOuHistory,
-} from './backtest'
-import { rawBacktest } from './labRun'
+import { noOuHistory, type Spec } from './backtest'
+import { inLeagues } from './clubs'
+import { within } from './deadline'
+import { isInplaySpec, type InplaySpec } from './inplaySpec'
+import { pastOfCached, specKey, type NoPast, type PastBets, type PastHalfTimes } from './labRun'
 import { accountOf } from './plan'
 import { AGENT_LIMITS } from './planTerms'
-import { cleanInplay, isInplaySpec, type InplaySpec } from './inplaySpec'
+import { cleanStrategy } from './strategies'
 
 export type RunStatus = 'draft' | 'running' | 'paused'
-
-export { AGENT_LIMITS }
 
 /** The season the live agent is trading in, as a season start year. */
 const CURRENT_SEASON = 2026
 
-export interface SavedBacktest {
-  stats: ReturnType<typeof computeStats>
-  verdict: ReturnType<typeof verdict>
-  ran_at: string
-}
+/** What past games said on the day it was saved (lib/labRun), without the lists. */
+export type SavedPast = (Pick<PastBets, 'kind' | 'stats' | 'verdict'> | PastHalfTimes | NoPast) & { ran_at: string }
 
 export interface AgentSummary {
   id: number
   name: string
   source: 'agent' | 'lab'
+  /** The idea in its owner's words. Null when it was one of ours. */
   theory: string | null
+  /** How this rule follows from the idea. */
   interpretation: string | null
   /** A pre-match filter, or a live rule (kind='inplay', lib/inplaySpec). */
   spec: Spec | InplaySpec | null
-  backtest: SavedBacktest | null
+  backtest: SavedPast | null
   run_status: RunStatus
   run_blocker: string | null
   is_public: boolean
@@ -224,60 +215,24 @@ export interface AgentLimits {
   used_running: number
 }
 
-// ── the spec a client may send ──────────────────────────────────────────────
-
-const MARKETS = ['1x2', 'ou25', 'nba_ml', 'nba_spread', 'nba_total'] as const
-const SIDES = ['home', 'draw', 'away', 'over', 'under', 'team', 'opponent'] as const
-const NUMERIC_KEYS: string[] = [
-  'season_start',
-  'season_end',
-  ...FILTER_FIELDS.filter((f) => f !== 'season').flatMap((f) => [`${f}_min`, `${f}_max`]),
-]
-
-/** A Spec rebuilt from whatever the browser sent, keeping only the fields
- *  run_backtest understands, with the types it expects. Null when it cannot be
- *  a Lab spec at all. */
-export function cleanSpec(input: unknown): Spec | null {
-  if (!input || typeof input !== 'object') return null
-  const s = input as Record<string, unknown>
-  if (!MARKETS.includes(s.market as never) || !SIDES.includes(s.side as never)) return null
-
-  const out: Record<string, unknown> = { market: s.market, side: s.side }
-  const leagues = Array.isArray(s.leagues)
-    ? s.leagues.filter((c): c is string => typeof c === 'string' && LEAGUE_CODES.has(c))
-    : []
-  out.leagues = leagues.length ? leagues : null
-  out.fav_status = s.fav_status === 'favorite' || s.fav_status === 'underdog' ? s.fav_status : null
-  for (const k of ['home_team', 'away_team']) {
-    const v = s[k]
-    out[k] = typeof v === 'string' && v.trim() ? v.trim().slice(0, 60) : null
-  }
-  if (typeof s.team === 'string' && s.team.trim()) out.team = s.team.trim().slice(0, 60)
-  if (s.game_type === 'regular' || s.game_type === 'playoff') out.game_type = s.game_type
-  for (const k of NUMERIC_KEYS) {
-    const v = s[k]
-    if (typeof v === 'number' && Number.isFinite(v)) out[k] = v
-  }
-  const spec = out as unknown as Spec
-  return namesItsTeam(spec) ? spec : null
-}
+// ── what can run ────────────────────────────────────────────────────────────
 
 /** Why this spec cannot run live, or null when it can. Said to the user as
  *  written, so it explains rather than refuses. ⚠️ Mirrored in
  *  agent/lab_strategy_runner.py (run_blocker), which is the authority: it
  *  re-checks every running spec and writes run_blocker itself. */
 export function runBlocker(spec: Spec | InplaySpec): string | null {
-  // A live rule was checked field by field when it was saved (cleanInplay);
-  // there is nothing about it the runner cannot compute.
-  if (isInplaySpec(spec)) return null
-  if (isNbaMarket(spec.market)) {
-    return 'NBA ideas are backtest-only: the NBA data ends in 2021-22 and there are no NBA boards this agent trades.'
+  if (!isInplaySpec(spec)) {
+    if (spec.season_end != null && spec.season_end < CURRENT_SEASON - 1) {
+      return `Tested only up to the ${spec.season_end}-${String(spec.season_end + 1).slice(2)} season; running it today would trade outside what was tested.`
+    }
+    if (noOuHistory(spec)) {
+      return 'We hold no Over/Under prices for this league, so this rule has never been tested and running it would trade blind.'
+    }
   }
-  if (spec.season_end != null && spec.season_end < CURRENT_SEASON - 1) {
-    return `Tested only up to the ${spec.season_end}-${String(spec.season_end + 1).slice(2)} season; running it today would trade outside what was tested.`
-  }
-  if (noOuHistory(spec)) {
-    return 'We hold no Over/Under prices for this league, so this rule has never been tested and running it would trade blind.'
+  // Every new season some clubs change league, and a rule about one stops there.
+  for (const club of isInplaySpec(spec) ? [spec.team_name] : [spec.team, spec.home_team, spec.away_team]) {
+    if (club && !inLeagues(club, spec.leagues)) return `${club} is not in the league this rule is for this season.`
   }
   return null
 }
@@ -298,6 +253,16 @@ async function limitsFor(userId: string): Promise<AgentLimits> {
   }
   const cap = AGENT_LIMITS[plan]
   return { unlimited: false, saved: cap.saved, running: cap.running, used_saved: saved, used_running: running }
+}
+
+/** Why `n` more agents do not fit in what a plan keeps, or runs. Null when they do. */
+function noRoom(what: 'keeps' | 'runs', l: AgentLimits, n: number): string | null {
+  const [limit, used] = what === 'keeps' ? [l.saved, l.used_saved] : [l.running, l.used_running]
+  if (limit == null || used + n <= limit) return null
+  const left = Math.max(0, limit - used)
+  const have = what === 'keeps' ? `keeps ${limit} agents and you have ${used}` : `runs ${limit} agents at a time and ${used} are running`
+  const free = what === 'keeps' ? 'Archive' : 'Pause'
+  return `Your plan ${have}. ${left ? `Choose ${left}, or make room: ${free.toLowerCase()} some, or upgrade.` : `${free} some first, or upgrade.`}`
 }
 
 const SPARK_POINTS = 40
@@ -731,7 +696,7 @@ async function freeName(base: string): Promise<string> {
 }
 
 /** Insert under a free name, again if another request took it in between. */
-async function insertNamed(base: string, insert: (name: string) => Promise<{ id: number }>): Promise<{ id: number }> {
+async function insertNamed<T>(base: string, insert: (name: string) => Promise<T>): Promise<T> {
   for (let attempt = 0; ; attempt++) {
     try {
       return await insert(await freeName(base))
@@ -741,8 +706,8 @@ async function insertNamed(base: string, insert: (name: string) => Promise<{ id:
   }
 }
 
-/** What deploying a saved agent did. Saving never fails because the run did:
- *  an agent that cannot run yet is kept as a draft, with the reason. */
+/** What copying an agent did. The copy is kept even when it could not be switched on:
+ *  it stays a draft, with the reason. */
 export interface Deployed {
   id: number
   running: boolean
@@ -756,55 +721,74 @@ async function deploy(userId: string, id: number): Promise<Deployed> {
   return { id, running: r.ok, note: r.ok ? null : r.error }
 }
 
-export async function saveLabAgent(
-  userId: string,
-  input: { hypothesis: string; interpretation: string; spec: unknown; deploy?: boolean },
-): Promise<Result<Deployed>> {
-  // A live rule has no history to replay: it is checked, not backtested.
-  let spec: Spec | InplaySpec | null
-  if (isInplaySpec(input.spec)) {
-    const c = cleanInplay(input.spec, LEAGUE_CODES)
-    if (!c.spec) return { ok: false, status: 400, error: c.error ?? 'That is not a rule Create produced.' }
-    spec = c.spec
-  } else {
-    spec = cleanSpec(input.spec)
-  }
-  if (!spec) return { ok: false, status: 400, error: 'That is not a strategy Create produced.' }
+/** An agent made from a strategy someone chose. */
+export interface NewAgent {
+  id: number
+  name: string
+  running: boolean
+  /** They had an agent on this exact rule already, and it is this one. */
+  had: boolean
+}
 
-  const limits = await limitsFor(userId)
-  if (!limits.unlimited && limits.used_saved >= (limits.saved ?? 0)) {
-    return {
-      ok: false,
-      status: 402,
-      error: `Your plan keeps ${limits.saved} agents. Archive one, or upgrade to keep more.`,
-    }
+/** Longest wait for past games when an agent is saved. They were read a moment ago to
+ *  be shown, so this is a cache read; an agent is not lost over them. */
+const PAST_WAIT_MS = 8000
+
+/** Make a running agent of each strategy they chose from an idea.
+ *
+ *  A rule they already have an agent on is answered with that agent. So pressing Run
+ *  again after an answer that never arrived finishes the job, and does not repeat it. */
+export async function startAgents(
+  userId: string,
+  idea: string,
+  chosen: { name: string; why: string; spec: unknown }[],
+): Promise<Result<{ agents: NewAgent[] }>> {
+  const wanted = new Map<string, { name: string; why: string; spec: Spec | InplaySpec }>()
+  for (const { name, why, spec: raw } of chosen) {
+    const { spec, error } = cleanStrategy(raw)
+    if (!spec) return { ok: false, status: 400, error: error ?? 'That is not a strategy Create produced.' }
+    wanted.set(specKey(spec), { name: name.trim().slice(0, 60), why: why.trim().slice(0, 300), spec })
   }
 
   const sql = getSql()
-  let backtest: SavedBacktest | null = null
-  if (!isInplaySpec(spec)) {
-    const stats = computeStats(await rawBacktest(spec))
-    backtest = { stats, verdict: verdict(stats), ran_at: new Date().toISOString() }
-  }
+  const mine = await sql<{ id: number; name: string; spec: Spec | InplaySpec; run_status: RunStatus }[]>`
+    select id, name, spec, run_status
+      from public.strategies
+     where owner_id = ${userId} and source = 'lab' and spec is not null and retired_at is null
+  `
+  const have = new Map(mine.map((m) => [specKey(m.spec), m]))
+  const missing = Array.from(wanted.keys()).filter((k) => !have.has(k)).length
+  const limits = await limitsFor(userId)
+  const full = noRoom('keeps', limits, missing) ?? noRoom('runs', limits, missing)
+  if (full) return { ok: false, status: 402, error: full }
 
-  const theory = input.hypothesis.trim().slice(0, 500)
-  const interpretation = input.interpretation.trim().slice(0, 500)
-  const row = await insertNamed(theory || interpretation, async (name) => {
-    const [r] = await sql<{ id: number }[]>`
-      insert into public.strategies
-        (name, source, owner_id, theory, interpretation, spec, backtest,
-         run_status, run_blocker, promoted_at, rules)
-      values
-        (${name}, 'lab', ${userId}, ${theory}, ${interpretation},
-         ${sql.json(spec as never)}, ${backtest ? sql.json(backtest as never) : null},
-         'draft', ${runBlocker(spec)}, now(),
-         ${sql.json({ kind: 'lab', live: isInplaySpec(spec) } as never)})
-      returning id
-    `
-    return r
-  })
-  if (input.deploy) return { ok: true, ...(await deploy(userId, row.id)) }
-  return { ok: true, id: row.id, running: false, note: null }
+  const agents: NewAgent[] = []
+  for (const [key, { name, why, spec }] of Array.from(wanted)) {
+    const old = have.get(key)
+    if (old) {
+      agents.push({ id: old.id, name: old.name, running: old.run_status === 'running', had: true })
+      continue
+    }
+    const past = await within(pastOfCached(spec), PAST_WAIT_MS)
+    const saved: SavedPast | null = past && {
+      ...(past.kind === 'bets' ? { kind: past.kind, stats: past.stats, verdict: past.verdict } : past),
+      ran_at: new Date().toISOString(),
+    }
+    const row = await insertNamed(name, async (free) => {
+      const [r] = await sql<{ id: number; name: string }[]>`
+        insert into public.strategies
+          (name, source, owner_id, theory, interpretation, spec, backtest, run_status, promoted_at, rules)
+        values
+          (${free}, 'lab', ${userId}, ${idea || null}, ${why || null}, ${sql.json(spec as never)},
+           ${saved ? sql.json(saved as never) : null}, 'running', now(),
+           ${sql.json({ kind: 'lab', live: isInplaySpec(spec) } as never)})
+        returning id, name
+      `
+      return r
+    })
+    agents.push({ ...row, running: true, had: false })
+  }
+  return { ok: true, agents }
 }
 
 /** Copy a published agent into this user's account, and deploy it if asked.
@@ -820,7 +804,7 @@ export async function copyAgent(
   const sql = getSql()
   const [src] = await sql<{
     id: number; name: string; owner_id: string | null; theory: string | null
-    interpretation: string | null; spec: Spec | InplaySpec | null; backtest: SavedBacktest | null
+    interpretation: string | null; spec: Spec | InplaySpec | null; backtest: SavedPast | null
     rules: Record<string, unknown> | null
   }[]>`
     select id, name, owner_id, theory, interpretation, spec, backtest, rules
@@ -839,14 +823,8 @@ export async function copyAgent(
   `
   if (have) return { ok: true, id: have.id, running: have.run_status === 'running', note: null, existing: true }
 
-  const limits = await limitsFor(userId)
-  if (!limits.unlimited && limits.used_saved >= (limits.saved ?? 0)) {
-    return {
-      ok: false,
-      status: 402,
-      error: `Your plan keeps ${limits.saved} agents. Archive one, or upgrade to keep more.`,
-    }
-  }
+  const full = noRoom('keeps', await limitsFor(userId), 1)
+  if (full) return { ok: false, status: 402, error: full }
 
   const spec = src.spec
   const rules = { ...(src.rules ?? {}), kind: 'lab', live: isInplaySpec(spec) }
@@ -875,8 +853,8 @@ export async function updateAgent(
   patch: { run_status?: RunStatus; is_public?: boolean; name?: string },
 ): Promise<Result> {
   const sql = getSql()
-  const [s] = await sql<{ source: string; spec: Spec | InplaySpec | null; run_status: RunStatus; copied_from: number | null }[]>`
-    select source, spec, run_status, copied_from
+  const [s] = await sql<{ source: string; theory: string | null; spec: Spec | InplaySpec | null; run_status: RunStatus; copied_from: number | null }[]>`
+    select source, theory, spec, run_status, copied_from
       from public.strategies
      where id = ${id} and owner_id = ${userId} and retired_at is null
   `
@@ -890,27 +868,24 @@ export async function updateAgent(
     }
   }
 
-  // The Marketplace credits whoever had the idea. A copy is the same rule
-  // under a second name, so it stays private however well it does.
-  if (patch.is_public === true && s.copied_from != null) {
+  // The Marketplace credits whoever had the idea. A copy is the same rule under a
+  // second name, and one of ours was our idea: both stay private however well they do.
+  if (patch.is_public === true && (s.copied_from != null || s.theory == null)) {
     return {
       ok: false,
       status: 409,
-      error: 'A copy cannot be published — the original is already on the Marketplace. Publish the agents you built.',
+      error:
+        s.copied_from != null
+          ? 'A copy cannot be published — the original is already on the Marketplace. Publish the agents you built.'
+          : 'This strategy is one of ours, so it cannot be published. Publish the agents you made from your own ideas.',
     }
   }
 
   if (patch.run_status === 'running' && s.run_status !== 'running') {
     const blocker = s.spec ? runBlocker(s.spec) : 'This agent has no spec to run.'
     if (blocker) return { ok: false, status: 409, error: blocker }
-    const limits = await limitsFor(userId)
-    if (!limits.unlimited && limits.used_running >= (limits.running ?? 0)) {
-      return {
-        ok: false,
-        status: 402,
-        error: `Your plan runs ${limits.running} agent${limits.running === 1 ? '' : 's'} at a time. Pause one first, or upgrade.`,
-      }
-    }
+    const full = noRoom('runs', await limitsFor(userId), 1)
+    if (full) return { ok: false, status: 402, error: full }
   }
 
   const name = patch.name?.trim().slice(0, 90) || null

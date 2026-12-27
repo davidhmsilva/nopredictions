@@ -4,12 +4,12 @@ import { Analytics } from '@vercel/analytics/next'
 
 // What the site leads with, in one place, so the browser tab, a search result
 // and a link pasted on X all say the same thing. Since 2026-10-28 the site is
-// agents only: describe an idea, get an agent that trades it, or copy one.
-const TITLE = 'NOPREDICTIONS — Turn your betting idea into an AI agent'
+// agents only: describe an idea, get agents that trade it, or copy one.
+const TITLE = 'NOPREDICTIONS — Turn your betting idea into AI agents'
 const DESCRIPTION =
-  'Describe a betting idea in your own words. The AI turns it into a strategy, tests it on 14 years of real odds, and deploys it as an agent that paper-trades on Polymarket. Or copy an agent from the Marketplace.'
+  'Say what you believe in your own words. The AI turns it into up to five agents that bet on it, shows how they would have done on 14 years of real odds, and you choose which ones paper-trade on Polymarket. Or copy an agent from the Marketplace.'
 const CARD =
-  'Your idea, as an AI agent. Describe a strategy, see what it would have made, deploy it — or copy an agent someone already runs.'
+  'Your betting idea, as AI agents. Say what you believe, get up to five agents that bet on it, choose which ones run — or copy an agent someone already runs.'
 
 export const metadata: Metadata = {
   metadataBase: new URL('https://www.nopredictions.com'),

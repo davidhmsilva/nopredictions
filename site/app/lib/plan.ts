@@ -2,10 +2,10 @@
  *
  *  The shape since the app became agents only (2026-10-28):
  *
- *    no account   home · the Marketplace · simple agents on Create, to look at
- *    free         + build agents from your own words      3 a day
- *                 + keep 5 agents, run 1, copy, publish
- *    pro          + builds unlimited, keep 50, run 10     $19/mo · $190/yr
+ *    no account   the Marketplace · our own strategies on Create, to look at
+ *    free         + turn ideas into agents                3 ideas a day
+ *                 + keep 5 agents, run 5, copy, publish
+ *    pro          + ideas unlimited, keep 50, run 10      $19/mo · $190/yr
  *
  *  The agent limits are lib/agents' (AGENT_LIMITS in planTerms); this file
  *  meters the one thing that costs a model call.
@@ -189,10 +189,10 @@ export async function claimUse(
 /** The message a refused request should carry. One wording, one place. */
 export function refusalMessage(e: Entitlement): string {
   if (e.reason === 'signed_out') {
-    return 'Sign in to run this — free accounts get 3 a day.'
+    return `Sign in first — a free account gets ${FREE_DAILY_LIMIT.lab} ideas a day.`
   }
   if (e.reason === 'quota_exhausted') {
-    return `That is today's ${e.limit} on the free plan. Pro removes the limit, or the count resets at ${QUOTA_RESET_TEXT}.`
+    return `You used today's ${e.limit} ideas on the free plan. Pro has no limit, or come back after ${QUOTA_RESET_TEXT}.`
   }
   return 'Not allowed.'
 }

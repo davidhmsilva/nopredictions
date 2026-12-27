@@ -1,7 +1,5 @@
-// Shared types + stats for the Hypothesis Tester MVP.
-// The strategy spec mirrors run_backtest(spec jsonb) in db/024_backtest_mvp.sql.
-
-import { z } from 'zod'
+// The pre-match strategy language, and the statistics of its backtest.
+// The spec mirrors run_backtest(spec jsonb) in db/024_backtest_mvp.sql.
 
 // Leagues actually present in bt_features (have Pinnacle closing odds).
 export const LEAGUES = [
@@ -42,6 +40,10 @@ export const LEAGUES = [
 
 export const LEAGUE_CODES = new Set<string>(LEAGUES.map(l => l.code))
 
+export function leagueName(code: string): string {
+  return LEAGUES.find((l) => l.code === code)?.name ?? code
+}
+
 // Their history has a 1X2 close and nothing else: no Over/Under, no opening price
 // (db/086). An Over/Under rule has never been tested on them, so one naming only
 // these is refused, and "all leagues" neither tests nor trades them. Same list as
@@ -65,24 +67,6 @@ export function seasonName(y: number, leagues?: readonly string[] | null): strin
   return calendar ? String(y) : `${y}-${String((y + 1) % 100).padStart(2, '0')}`
 }
 
-// NBA arm (db/027_nba_odds.sql). Separate table, separate SQL function, and a
-// materially different dataset — see NBA_CAVEATS.
-export const NBA_SEASON_MIN = 2014
-export const NBA_SEASON_MAX = 2021
-export const NBA_MARKETS = ['nba_ml', 'nba_spread', 'nba_total'] as const
-
-export const NBA_CAVEATS = [
-  `NBA coverage is the ${NBA_SEASON_MIN}-15 to ${NBA_SEASON_MAX}-22 seasons only (10,006 games) — nothing since. The source archive is no longer maintained.`,
-  "Entry price is sportsbookreview's consensus closing line, not Pinnacle — a slightly softer benchmark than the football tests.",
-  'Spread and total prices are not archived, so those backtests assume the market-standard -110 (1.909 decimal). Moneyline uses real archived prices.',
-  'Pushes (margin or total landing exactly on the line) return the stake and count as neither a win nor a loss.',
-  'No opening price is archived for the NBA, so closing-line value cannot be measured on these tests.',
-]
-
-export function isNbaMarket(market: string): boolean {
-  return (NBA_MARKETS as readonly string[]).includes(market)
-}
-
 /** What a rule can ask about a team's recent football games. Each is a filter
  *  under home_ and away_ (columns of bt_features, db/024 and db/083) and under
  *  team_ and opp_ (see flatLegs). ⚠️ Mirrored in TEAM_FIGURES in
@@ -104,24 +88,18 @@ export const TEAM_FIGURES = [
 /** How far back a run is counted, on both sides (db/083): a longer one reads as this. */
 export const RUN_CAP = 10
 
-const NBA_FIGURES = ['form_w5', 'avg_tp5'] as const
 const TEAM_PREFIXES = ['home', 'away', 'team', 'opp'] as const
 
-type TeamBound = `${(typeof TEAM_PREFIXES)[number]}_${(typeof TEAM_FIGURES)[number] | (typeof NBA_FIGURES)[number]}_${'min' | 'max'}`
+type TeamBound = `${(typeof TEAM_PREFIXES)[number]}_${(typeof TEAM_FIGURES)[number]}_${'min' | 'max'}`
 
-// The spec consumed by run_backtest(spec jsonb) / run_backtest_nba(spec jsonb),
-// once flatLegs has made it flat.
+// The spec consumed by run_backtest(spec jsonb), once flatLegs has made it flat.
 export interface Spec extends Partial<Record<TeamBound, number | null>> {
-  market: '1x2' | 'ou25' | 'nba_ml' | 'nba_spread' | 'nba_total'
+  /** 'ht' is who leads at half-time. Its history has no prices, so it is counted, not
+   *  backtested (lib/labRun). */
+  market: '1x2' | 'ht' | 'ou25'
   /** 'team' and 'opponent' back the team the rule is about, or whoever plays it. */
   side: 'home' | 'draw' | 'away' | 'over' | 'under' | 'team' | 'opponent'
   leagues: string[] | null
-  // NBA-only
-  game_type?: 'regular' | 'playoff' | null
-  spread_min?: number | null
-  spread_max?: number | null
-  total_min?: number | null
-  total_max?: number | null
   season_start?: number | null
   season_end?: number | null
   odds_min?: number | null
@@ -131,6 +109,16 @@ export interface Spec extends Partial<Record<TeamBound, number | null>> {
   away_team: string | null
   /** A named team at either end: the team this rule is about. */
   team?: string | null
+}
+
+const RESULT_SIDES = ['home', 'draw', 'away', 'team', 'opponent']
+
+/** The markets an agent can bet before kick-off, and what it can back in each. Same
+ *  markets as MARKETS in agent/lab_strategy_runner.py. */
+export const SIDES: Record<string, readonly string[]> = {
+  '1x2': RESULT_SIDES,
+  ht: RESULT_SIDES,
+  ou25: ['over', 'under'],
 }
 
 /** Does this rule speak of "the team" rather than of the home or away side? */
@@ -174,77 +162,14 @@ export function flatLegs(s: Spec): Spec[] {
   })
 }
 
-// Numeric range filters come back from the model as a flat list of conditions
-// (structured outputs cap the number of nullable fields per schema, so the
-// parse-side spec avoids per-field nullables).
-export const FILTER_FIELDS: string[] = [
-  'odds',
-  'season',
-  // NBA
-  'spread',
-  'total',
-  ...TEAM_PREFIXES.flatMap((p) => [...TEAM_FIGURES, ...NBA_FIGURES].map((f) => `${p}_${f}`)),
-]
-
-export const ParsedSpecSchema = z.object({
-  market: z.enum(['1x2', 'ou25', 'nba_ml', 'nba_spread', 'nba_total']),
-  side: z.enum(['home', 'draw', 'away', 'over', 'under', 'team', 'opponent']),
-  leagues: z.array(z.string()),          // [] = all leagues; ignored for NBA
-  game_type: z.enum(['regular', 'playoff', 'any']),  // NBA only
-  fav_status: z.enum(['favorite', 'underdog', 'any']),
-  home_team: z.string(),                 // '' = no filter
-  away_team: z.string(),                 // '' = no filter
-  team: z.string(),                      // '' = no team named; either end of the fixture
-  filters: z.array(
-    z.object({
-      field: z.enum(FILTER_FIELDS as [string, ...string[]]),
-      op: z.enum(['gte', 'lte']),
-      value: z.number(),
-    }),
-  ),
-})
-export type ParsedSpec = z.infer<typeof ParsedSpecSchema>
-
-export const ParseResultSchema = z.object({
-  supported: z.boolean(),
-  reason: z.string(),         // '' when supported
-  suggestion: z.string(),     // '' when none
-  interpretation: z.string(), // '' when unsupported
-  caveats: z.array(z.string()),
-  spec: ParsedSpecSchema.nullable(),
-})
-export type ParseResult = z.infer<typeof ParseResultSchema>
-
-// Convert the parse-side spec into the flat SQL spec.
-export function toSqlSpec(p: ParsedSpec): Spec {
-  const nba = isNbaMarket(p.market)
-  const spec: Spec = {
-    market: p.market,
-    side: p.side,
-    leagues: nba || p.leagues.length === 0 ? null : p.leagues,
-    fav_status: p.fav_status === 'any' ? null : p.fav_status,
-    home_team: p.home_team.trim() || null,
-    away_team: p.away_team.trim() || null,
-  }
-  if (p.team.trim()) spec.team = p.team.trim()
-  if (nba && p.game_type !== 'any') spec.game_type = p.game_type
-  for (const f of p.filters) {
-    if (f.field === 'season') {
-      if (f.op === 'gte') spec.season_start = Math.round(f.value)
-      else spec.season_end = Math.round(f.value)
-    } else {
-      const key = `${f.field}_${f.op === 'gte' ? 'min' : 'max'}` as keyof Spec
-      ;(spec as unknown as Record<string, unknown>)[key] = f.value
-    }
-  }
-  return spec
-}
+/** Every numeric limit such a rule can set. */
+export const BOUNDS: readonly string[] = ['odds', ...TEAM_PREFIXES.flatMap((p) => TEAM_FIGURES.map((f) => `${p}_${f}`))]
+  .flatMap((f) => [`${f}_min`, `${f}_max`])
 
 // Raw payload returned by run_backtest()
 export interface RawBacktest {
   n: number
   wins: number
-  pushes?: number       // NBA spread/total only: landed exactly on the line
   pnl: number
   pnl_sq: number
   avg_odds: number | null
@@ -282,7 +207,6 @@ export function mergeBacktests(raws: RawBacktest[]): RawBacktest {
   return {
     n,
     wins: sum((r) => r.wins),
-    pushes: sum((r) => r.pushes),
     pnl: sum((r) => r.pnl),
     pnl_sq: sum((r) => r.pnl_sq),
     avg_odds: n ? sum((r) => (r.avg_odds ?? 0) * r.n) / n : null,
@@ -310,7 +234,6 @@ function normCdf(x: number): number {
 export interface BacktestStats {
   n: number
   wins: number
-  pushes: number
   hitRatePct: number
   avgOdds: number | null
   pnl: number
@@ -342,14 +265,10 @@ export function computeStats(raw: RawBacktest): BacktestStats {
     if (peak - cum > maxDD) maxDD = peak - cum
   }
 
-  const pushes = raw.pushes ?? 0
-  const decided = n - pushes
   return {
     n,
     wins: raw.wins,
-    pushes,
-    // pushes return the stake, so they belong in neither half of the hit rate
-    hitRatePct: decided > 0 ? (raw.wins / decided) * 100 : 0,
+    hitRatePct: n > 0 ? (raw.wins / n) * 100 : 0,
     avgOdds: raw.avg_odds,
     pnl: raw.pnl,
     yieldPct: mean * 100,

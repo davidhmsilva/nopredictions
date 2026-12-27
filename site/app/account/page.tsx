@@ -227,8 +227,8 @@ function AccountInner() {
 
           <p className="ac-card-note">
             {isPro
-              ? 'No daily limit on building agents, and ten running at the same time.'
-              : 'Three agents a day from your own words, five kept and one running at a time. Copying and publishing are free.'}
+              ? 'No daily limit on ideas, and ten agents running at the same time.'
+              : 'Three ideas a day, each one up to five agents, and five agents running at a time. Copying and publishing are free.'}
           </p>
 
           <div className="ac-card-actions">
@@ -257,12 +257,12 @@ function AccountInner() {
           </div>
 
           <div className="ac-meters">
-            <Meter label="Agent builds" href="/create" q={me.lab} />
+            <Meter label="Ideas" href="/create" q={me.lab} />
           </div>
 
           {!isPro && (
             <p className="ac-card-foot">
-              A build that fails on our side never costs you one — it is given back.
+              If an idea fails on our side, you get it back.
             </p>
           )}
         </section>

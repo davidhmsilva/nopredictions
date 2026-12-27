@@ -61,9 +61,9 @@ export default function AgentsPage() {
               <p className="sc-eyebrow">MY AGENTS · Paper trading</p>
               <h1 className="sc-h1">Your ideas, working while you look away</h1>
               <p className="sc-h1-sub">
-                Describe an idea and the AI turns it into an agent. Deploy it and it places practice
-                bets on today&apos;s games at the real price — logged before kick-off, settled on the
-                result — and you watch its record build. Or copy one from the Marketplace.
+                Say what you believe and the AI turns it into up to five agents. The ones you choose
+                place practice bets on today&apos;s games at the real price, settled on the result,
+                and you watch their record build. Or copy one from the Marketplace.
               </p>
               <div className="ag-cta-row">
                 <Link href="/login?next=%2Fagent" className="np-btn np-btn-primary">Sign in to see yours →</Link>

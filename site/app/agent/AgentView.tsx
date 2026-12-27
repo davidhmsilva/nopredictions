@@ -15,6 +15,7 @@ import type { AgentDetail, AgentLearning, AgentOrder, AgentSummary, DriftPositio
 import { dateText, dayTimeText, oddsText, useOddsFormat } from '../lib/display'
 import { EquityChart, StatusBadge, ago, pct, pickOf, settledOf, sinceText, tone, units } from './parts'
 import { StrategyCard } from '../components/StrategyCard'
+import { pastLine, strategyWords } from '../lib/strategyText'
 
 /** Any verdict needs this many settled bets (CLAUDE.md, rule 4). */
 const VERDICT_N = 200
@@ -30,6 +31,13 @@ const ORDER: Record<AgentOrder['status'], { label: string; cls: string }> = {
   filled: { label: 'FILLED', cls: 'is-good' },
   expired: { label: 'NOT FILLED', cls: '' },
   cancelled: { label: 'CANCELLED', cls: '' },
+}
+
+/** What the review may take off an approach's tab besides a sport. */
+const SEGMENT: Record<string, string> = {
+  'phase:live': 'in-play bets',
+  'phase:pre': 'pre-match bets',
+  'phase:post': 'after-the-whistle bets',
 }
 
 const ARM_MODE: Record<LearningArm['mode'], { label: string; cls: string }> = {
@@ -48,11 +56,13 @@ function Learning({ learning }: { learning: AgentLearning }) {
     <section className="gc-section">
       <h2 className="gc-h2">How it is learning</h2>
       <p className="gc-quiet">
-        It reads only the price: where it is, how it moved, the depth of the book and the clock. Never the
-        score. Seven ways of reading it run side by side, each with two variants it watches without betting.
-        Every morning it reviews its own bets. An approach that is clearly losing stops trading and is only
-        watched; a variant that is clearly better on the same days takes over. Watched bets are priced and
-        settled like real ones, but never reach the tab above.
+        It reads what the market is doing, never the score: how much money goes on each side, how many
+        different people back the same thing, the biggest bets, odds drifting over the hour and the day,
+        moves nobody paid for, and where the price sits. Each way of reading it is an approach with its own
+        record, and each has two variants it watches without betting. Every morning it reviews its own
+        bets: an approach that is clearly losing stops trading and is only watched; a variant clearly better
+        on the same days takes over; one that was only watched starts trading if it earns it. Watched bets
+        are priced and settled like real ones, but never reach the tab above.
       </p>
       {latest ? (
         <>
@@ -89,7 +99,9 @@ function Learning({ learning }: { learning: AgentLearning }) {
                       {r.label}
                     </span>
                     {(r.excluded_sports?.length ?? 0) > 0 && (
-                      <span className="ag-t-event">Not booking: {r.excluded_sports.join(', ')}</span>
+                      <span className="ag-t-event">
+                        Not booking: {r.excluded_sports.map((x) => SEGMENT[x] ?? x).join(', ')}
+                      </span>
                     )}
                     {r.note && r.note.includes(':') && /^\d{4}-/.test(r.note) && (
                       <span className="ag-t-event">{r.note}</span>
@@ -336,7 +348,8 @@ function Hero({ a, actions, mode, aside }: {
   const interp = a.interpretation && a.interpretation !== a.name && a.interpretation !== a.theory ? a.interpretation : null
   // A rule is what the record was earned on, so it is never edited in place: a
   // changed idea is a new agent, starting from these words on Create.
-  const variation = a.theory ? `/create?draft=${encodeURIComponent(a.theory.slice(0, 500))}` : null
+  const words = a.spec ? strategyWords(a.spec) : a.theory
+  const variation = words ? `/create?draft=${encodeURIComponent(words.slice(0, 500))}` : null
   const copies = a.copies > 0 ? `copied ${a.copies.toLocaleString('en-US')} time${a.copies === 1 ? '' : 's'}` : null
   return (
     <div className="gc-hero">
@@ -375,7 +388,7 @@ function Hero({ a, actions, mode, aside }: {
         </p>
       )}
       {theory && <p className="ag-hero-theory">&ldquo;{theory}&rdquo;</p>}
-      {interp && <p className="ag-hero-theory">Tested as: {interp}</p>}
+      {interp && <p className="ag-hero-theory">{interp}</p>}
       <div className="ag-hero-foot">
         <span>
           {a.n_open > 0 ? `${a.n_open} open · ` : ''}Last bet {ago(a.last_bet_at)}
@@ -394,8 +407,8 @@ function Hero({ a, actions, mode, aside }: {
                 Run it
               </button>
             )}
-            {/* A copy stays private: the Marketplace credits whoever had the idea. */}
-            {a.copied_from == null && (
+            {/* A copy and one of ours stay private: the Marketplace credits whoever had the idea. */}
+            {a.copied_from == null && a.theory != null && (
               <button className="np-btn" disabled={actions.busy} onClick={() => actions.onPublish(!a.is_public)}>
                 {a.is_public ? 'Unpublish' : 'Publish'}
               </button>
@@ -522,7 +535,9 @@ export function AgentView({
         <section className="gc-section">
           <h2 className="gc-h2">What history said</h2>
           <p className="gc-quiet">
-            {bt.stats.n > 0 ? (
+            {!('stats' in bt) ? (
+              pastLine(bt, (d) => oddsText(d, fmt))
+            ) : bt.stats.n > 0 ? (
               <>
                 Replayed over past seasons before it was saved:{' '}
                 <span className="np-num">{bt.stats.n.toLocaleString('en-US')}</span> bets, yield{' '}

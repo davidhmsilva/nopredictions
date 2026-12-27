@@ -15,7 +15,7 @@ from datetime import datetime, timedelta, timezone
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import lab_strategy_runner as lr  # noqa: E402
-from tests.test_lab_strategy_runner import _event, _view  # noqa: E402
+from tests.test_lab_strategy_runner import _event, _halftime_event, _view  # noqa: E402
 
 NOW = datetime(2026, 9, 12, 13, 30, tzinfo=timezone.utc)   # 30 min before _view()'s kick-off
 
@@ -210,6 +210,44 @@ def test_a_cycle_logs_the_skips_and_the_entry_and_trades_exactly_as_before(monke
     assert (by[1]["stage"], by[1]["reason"], by[1]["token_id"]) == ("rule", "favourite filter", "a1")
     assert by[2]["stage"] == "book" and by[2]["reason"] == "odds 4.00 > 3.0" and by[2]["ask"] == 0.25
     assert (by[3]["stage"], by[3]["paper_trade_id"], by[3]["token_id"]) == ("entered", 99, "o")
+
+
+def test_a_half_time_rule_and_a_full_match_rule_each_trade_their_own_event(monkeypatch):
+    full = dict(_event(), tags=[{"label": "EPL", "slug": "epl"}], startTime="2026-09-12T14:00:00Z")
+    strategies = [
+        {"id": 1, "name": "level at half-time", "theory": None, "spec": {"market": "ht", "side": "draw"}},
+        {"id": 2, "name": "draws", "theory": None, "spec": {"market": "1x2", "side": "draw"}},
+    ]
+    written, asked, logged = [], [], []
+    monkeypatch.setattr(lr, "datetime", type("D", (datetime,), {"now": staticmethod(lambda tz=None: NOW)}))
+    monkeypatch.setattr(lr, "_conn", lambda: object())
+    monkeypatch.setattr(lr, "running_strategies", lambda conn: strategies)
+    monkeypatch.setattr(lr, "running_variants", lambda conn, strategies: [])
+    monkeypatch.setattr(lr, "fetch_upcoming", lambda now, minutes=None: [full, _halftime_event()])
+    monkeypatch.setattr(lr, "already_in", lambda conn, sid, cids: asked.append((sid, sorted(cids))) or False)
+    monkeypatch.setattr(lr, "_fetch_book", lambda leg: {"best_bid": 0.24, "best_ask": 0.25, "ask_depth_usd": 500.0})
+    monkeypatch.setattr(lr, "write_trade", lambda conn, s, ev, leg, label, book: written.append(
+        (s["id"], leg["token_id"], label)) or 99)
+    monkeypatch.setattr(lr, "write_decisions", lambda conn, rows: logged.extend(rows) or len(rows))
+    assert lr.run_once() == 2
+    assert written == [(2, "d1", "Draw — Arsenal vs. Chelsea"),
+                       (1, "hd", "Level at half-time — Arsenal vs. Chelsea")]
+    # One bet a fixture is counted on the markets each rule can buy.
+    assert asked == [(2, ["0xa", "0xc", "0xd", "0xt", "0xt"]), (1, ["0xha", "0xhc", "0xhd"])]
+    # And neither is logged against the event the other one trades.
+    assert sorted((r["strategy_id"], r["event_title"], r["stage"]) for r in logged) == [
+        (1, "Arsenal vs. Chelsea", "entered"), (2, "Arsenal vs. Chelsea", "entered")]
+
+
+def test_a_trade_is_stored_under_the_market_it_bought(monkeypatch):
+    _no_txn(monkeypatch)
+    book = {"best_bid": 0.24, "best_ask": 0.25, "ask_depth_usd": 500.0}
+    for market, kind in (("1x2", "1x2"), ("ou25", "over_under"), ("ht", "halftime")):
+        conn = _Conn()
+        conn.cursor = lambda *a, c=conn, **k: type("C", (_Cur,), {"fetchone": lambda self: (5,)})(c)
+        ev = _view("Arsenal", "Chelsea")
+        lr.write_trade(conn, {"id": 1, "name": "x", "spec": {"market": market}}, ev, ev.markets["draw"], "x", book)
+        assert conn.sql[0][0].startswith("INSERT INTO pm_markets") and conn.sql[0][1][2] == kind
 
 
 def test_a_dry_run_writes_no_log(monkeypatch):

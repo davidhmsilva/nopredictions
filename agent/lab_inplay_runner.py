@@ -42,6 +42,7 @@ import psycopg2.extras
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from clubs import CLUBS, club_side                                # noqa: E402
 from fav_pressure_agent import _yes_token, resolve_side          # noqa: E402
 from fav_swing_agent import (                                     # noqa: E402
     SwingState,
@@ -50,6 +51,7 @@ from fav_swing_agent import (                                     # noqa: E402
     sale_per_share,
     win_legs,
 )
+from fixture_match import split_title                             # noqa: E402
 from ht_pressure_agent import current_pressure, opening_pressure  # noqa: E402
 from late_goals_observer import _fetch_book, ladder_of            # noqa: E402
 from live_tracker import PressureSignals                          # noqa: E402
@@ -73,15 +75,46 @@ ONE_ENTRY_WINDOW_H = 6
 
 _DRAW_Q = re.compile(r"end\s+in\s+a\s+draw\?$", re.I)
 
+# ⚠️ Every value the site may write (lib/inplaySpec.ts). One this file does not
+# know would fall through to a default and trade a different rule, silently: an
+# unknown `team` used to read as the underdog.
+VALUES = {
+    "market": ("win", "draw", "next_goal"),
+    "team": (None, "favourite", "underdog", "home", "away", "named"),
+    "score": ("any", "level", "goalless", "team_ahead", "team_behind"),
+    "pressure": ("none", "team", "either", "match"),
+    "pressure_level": tuple(PRESSURE_GATES),
+    "pressure_window": ("match", "last15"),
+    "exit": ("hold", "after_goal", "at_minute"),
+    "exit_goal": ("any", "team", "opponent"),
+}
+
+
+def rule_blocker(spec: dict) -> str | None:
+    """Why this live rule cannot run, or None. Its owner reads it on the agent's page."""
+    unknown = [k for k, known in VALUES.items() if k in spec and spec[k] not in known]
+    if unknown or not spec.get("market"):
+        return (f"This rule has a condition this agent cannot read yet ({', '.join(unknown or ['market'])}), "
+                "and running it without that condition would trade a different rule.")
+    if spec.get("team") == "named":
+        leagues = spec.get("leagues") or ()
+        if not any(spec.get("team_name") in CLUBS.get(code, ()) for code in leagues):
+            return (f"{spec.get('team_name') or 'The team in this rule'} is not in the league this rule "
+                    "is for this season.")
+    return None
+
 
 # ── reading a fixture ────────────────────────────────────────────────────────
 
-def team_side(spec: dict, ko: dict | None, home: str, away: str) -> tuple[str | None, float | None]:
+def team_side(spec: dict, ko: dict | None, home: str, away: str,
+              code: str | None = None, title: str = "") -> tuple[str | None, float | None]:
     """(side, kick-off Yes price) of the team the rule is about.
 
     favourite / underdog need both kick-off legs resolved to OPPOSITE sides
     (fav_swing_agent's rule — a side error inverts the bet); home / away are
-    api-football's own sides, never Polymarket's title order."""
+    api-football's own sides, never Polymarket's title order. A named club is found
+    among the clubs of this league, by the poll's names and Polymarket's together
+    (match_pm_fixture paired them in the same order)."""
     team = spec.get("team")
     if not team:
         return None, None
@@ -95,6 +128,10 @@ def team_side(spec: dict, ko: dict | None, home: str, away: str) -> tuple[str | 
             prices[side] = leg["price"]
     if team in ("home", "away"):
         return team, prices.get(team)
+    if team == "named":
+        pm = split_title(title) or (None, None)
+        side = club_side(spec.get("team_name"), code, (home, pm[0]), (away, pm[1]))
+        return side, prices.get(side)
     if set(prices) != {"home", "away"} or prices["home"] == prices["away"]:
         return None, None
     fav = "home" if prices["home"] > prices["away"] else "away"
@@ -206,7 +243,7 @@ def pre_book_checks(spec: dict, sig: PressureSignals, fx: dict, ko: dict | None,
         return False, None, None, None
     if spec.get("leagues") and code not in spec["leagues"]:
         return False, None, None, None
-    side, ko_price = team_side(spec, ko, sig.home, sig.away)
+    side, ko_price = team_side(spec, ko, sig.home, sig.away, code, fx.get("title") or "")
     if spec.get("team") and side is None:
         return False, None, None, None
     if (spec.get("ko_odds_min") or spec.get("ko_odds_max")) and not odds_in(
@@ -274,16 +311,28 @@ def exit_book_ok(book: dict | None, waited_s: float) -> bool:
 
 # ── the database ─────────────────────────────────────────────────────────────
 
-def running_rules(conn) -> list[dict]:
+def running_rules(conn, dry_run: bool = False) -> list[dict]:
+    """Running live rules. One that cannot run is paused here, with the reason
+    written where its owner will see it."""
     with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
         cur.execute("""SELECT id, name, spec FROM strategies
                         WHERE source = 'lab' AND run_status = 'running' AND retired_at IS NULL
                           AND spec->>'kind' = 'inplay'""")
-        out = []
-        for r in cur.fetchall():
-            spec = r["spec"] if isinstance(r["spec"], dict) else json.loads(r["spec"] or "{}")
+        rows = cur.fetchall()
+    out = []
+    for r in rows:
+        spec = r["spec"] if isinstance(r["spec"], dict) else json.loads(r["spec"] or "{}")
+        why = rule_blocker(spec)
+        if why is None:
             out.append({"id": r["id"], "name": r["name"], "spec": spec})
-        return out
+            continue
+        log.info(f"[lab-live] #{r['id']} cannot run: {why}")
+        if not dry_run:
+            with conn.cursor() as cur:
+                cur.execute("""UPDATE strategies SET run_status = 'paused', run_blocker = %s
+                                WHERE id = %s""", (why, r["id"]))
+            conn.commit()
+    return out
 
 
 def entered_keys(conn) -> set:
@@ -412,7 +461,7 @@ def cycle(conn, signals: dict, pm_fixtures: list[dict], state: SwingState,
     """Manage what is held, then look for entries. Returns counts for the log."""
     if conn is None:
         return {}
-    rules = running_rules(conn)
+    rules = running_rules(conn, dry_run)
     counts = manage(conn, signals, dry_run)
     counts.update(rules=len(rules), entered=0)
     state.capture(pm_fixtures)                     # kick-off prices, every fixture, before KO

@@ -82,8 +82,8 @@ export default function TermsPage() {
       <h2>6. Plans and payment</h2>
       <p>
         <b>Free.</b> Browsing the Marketplace is free. A free account includes{' '}
-        {FREE_DAILY_LIMIT.lab} agents a day built from your own words, and a limited number of
-        agents kept and running.
+        {FREE_DAILY_LIMIT.lab} ideas a day, each turned into up to five agents, and a limited number
+        of agents kept and running.
       </p>
       <p>
         <b>Pro.</b> Pro costs US${PRICING.monthlyUsd} a month or US${PRICING.yearlyUsd} a year, plus

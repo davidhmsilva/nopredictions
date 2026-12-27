@@ -37,6 +37,59 @@ def test_the_team_follows_the_kickoff_price_and_api_football_names():
     assert lr.team_side(_spec(team="favourite"), _ko(0.72, 0.10), "FC Porto", "Benfica") == (None, None)
 
 
+def _named(club, league="POR-PL", **kw):
+    return _spec(team="named", team_name=club, leagues=[league], **kw)
+
+
+def test_a_named_club_is_found_at_either_end_and_never_a_namesake():
+    porto = _named("FC Porto")
+    assert lr.team_side(porto, _ko(0.72, 0.10), "FC Porto", "Tondela", "POR-PL",
+                        "FC Porto vs. CD Tondela") == ("home", 0.72)
+    # away, and with no kick-off price the side still stands
+    assert lr.team_side(porto, None, "Benfica", "FC Porto", "POR-PL",
+                        "Sport Lisboa e Benfica vs. FC Porto") == ("away", None)
+    assert lr.team_side(porto, None, "Benfica", "Estoril", "POR-PL",
+                        "Sport Lisboa e Benfica vs. Estoril Praia") == (None, None)
+    psg = _named("Paris Saint-Germain", "FRA-L1")
+    assert lr.team_side(psg, None, "Paris FC", "Lens", "FRA-L1", "Paris FC vs. Racing Club de Lens")[0] is None
+    assert lr.team_side(psg, None, "Paris Saint Germain", "Lens", "FRA-L1",
+                        "Paris Saint-Germain FC vs. Racing Club de Lens")[0] == "home"
+    barca = _named("Barcelona", "ESP-LL")
+    assert lr.team_side(barca, None, "Espanyol", "Getafe", "ESP-LL",
+                        "RCD Espanyol de Barcelona vs. Getafe CF")[0] is None
+
+
+def test_a_comeback_rule_on_a_named_club():
+    spec = _named("FC Porto", score="team_behind")
+    ok, side, _, _ = lr.pre_book_checks(spec, _sig(home_goals=0, away_goals=1), FX, _ko(0.72, 0.1), "POR-PL")
+    assert ok and side == "home"
+    assert lr.market_token(spec, FX, side, "FC Porto", "Tondela", 1)["token_id"] == "py"
+    assert not lr.pre_book_checks(spec, _sig(home_goals=1, away_goals=0), FX, _ko(0.72, 0.1), "POR-PL")[0]
+    # somebody else's match, however behind they are
+    assert not lr.pre_book_checks(_named("Benfica", score="team_behind"), _sig(away_goals=1), FX,
+                                  _ko(0.72, 0.1), "POR-PL")[0]
+
+
+def test_a_value_this_runner_does_not_know_pauses_the_rule():
+    assert lr.rule_blocker(_spec()) is None
+    assert lr.rule_blocker(_named("FC Porto")) is None
+    # it would otherwise have been read as the underdog, as "behind", as "either side"
+    for bad in ({"team": "the_ref"}, {"score": "team_level"}, {"pressure": "away_end"},
+                {"market": "corners"}, {"exit": "trailing"}):
+        assert next(iter(bad)) in lr.rule_blocker(_spec(**bad))
+    assert "market" in lr.rule_blocker({"kind": "inplay"})
+    assert "not in the league" in lr.rule_blocker(_named("Real Madrid"))
+    assert "not in the league" in lr.rule_blocker(_named(None))
+
+
+def test_the_site_and_the_runner_know_the_same_values():
+    ts = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "site", "app", "lib",
+                           "inplaySpec.ts")).read()
+    for key, values in lr.VALUES.items():
+        for v in values:
+            assert v is None or f"'{v}'" in ts or f"{v}:" in ts, (key, v)
+
+
 def test_score_states_are_relative_to_the_team():
     assert lr.score_ok("level", None, 1, 1) and not lr.score_ok("level", None, 1, 0)
     assert lr.score_ok("goalless", None, 0, 0) and not lr.score_ok("goalless", None, 1, 1)

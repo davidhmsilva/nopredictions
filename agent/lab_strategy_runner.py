@@ -1,11 +1,15 @@
 """lab_strategy_runner.py — paper-trade the agents users deployed from Create.
 
-A user describes an idea on Create, sees its strategy and backtest, and deploys
-it (`strategies` with source='lab', db/049) — or copies someone else's from the
-Marketplace, which is the same row under a new owner. This is what "deployed"
-means: every cycle, each running spec is held against today's Polymarket
+A user describes an idea on Create, gets up to five strategies from it, and runs
+the ones they choose (`strategies` with source='lab', db/049) — or copies someone
+else's from the Marketplace, which is the same row under a new owner. This is what
+"running" means: every cycle, each running spec is held against today's Polymarket
 football boards, and a fixture that fits gets one paper trade — 1u at the real
 CLOB ask, logged before kickoff, settled on the token that was bought.
+
+The markets are the result, who leads at half-time, and Over/Under 2.5. The past
+games hold the half-time score and no half-time price, so what a half-time rule
+makes is only ever known from the trades it books here.
 
     cd agent && source ../ingest/.venv/bin/activate
     python lab_strategy_runner.py --once --dry-run    # one cycle, no writes
@@ -27,6 +31,8 @@ rule the user tested:
     "Away vs. Home" and a side error inverts the bet rather than blunting it,
     so any rule that depends on sides (home/away, favourite, a named team)
     needs ESPN to confirm the orientation or the fixture is skipped.
+  * Take one club for another. A named club is looked for among the clubs of its
+    league, by ESPN's name and Polymarket's together (clubs.py).
   * Buy into a broken book. The 100-game review found the spread, not the
     depth, is what separates a price from a parked order.
   * Settle by "first outcome won". The resolver does that, which is a LOSS
@@ -60,6 +66,7 @@ from dotenv import load_dotenv
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../ingest/.env"))
 
+from clubs import CLUBS, club_of, club_side                        # noqa: E402
 import db_txn                                                      # noqa: E402
 import espn_stats                                                  # noqa: E402
 from fixture_match import MIN_SIDE_SCORE, team_score               # noqa: E402
@@ -171,6 +178,12 @@ _TITLE_RE = re.compile(r"^(.+?)\s+vs\.?\s+(.+?)$", re.I)
 _WIN_RE = re.compile(r"^will\s+(?P<team>.+?)\s+win(?:\s+on\s+[\d-]+)?\??$", re.I)
 _DRAW_RE = re.compile(r"\bdraw\b", re.I)
 _OU25_RE = re.compile(r"\bO/U\s*2\.5\b", re.I)
+_HALFTIME_RE = re.compile(r"\s+-\s+half-?time result\s*$", re.I)
+_LEADING_RE = re.compile(r"^(?P<team>.+?)\s+leading\s+at\s+half-?time\??$", re.I)
+
+# What a rule can buy → pm_markets.market_type. "ht" is who leads at half-time:
+# three Yes/No markets like the 1X2, in a sibling event of the fixture.
+MARKETS = {"1x2": "1x2", "ou25": "over_under", "ht": "halftime"}
 
 
 # ── the spec ─────────────────────────────────────────────────────────────────
@@ -179,7 +192,7 @@ def run_blocker(spec: dict) -> str | None:
     """Why this spec cannot run live, or None. Same wording as the site
     (runBlocker in site/app/lib/agents.ts); this file is the authority: it
     re-checks every running spec and writes run_blocker itself."""
-    if spec.get("market") not in ("1x2", "ou25"):
+    if spec.get("market") not in MARKETS:
         return ("NBA ideas are backtest-only: the NBA data ends in 2021-22 and "
                 "there are no NBA boards this agent trades.")
     end = spec.get("season_end")
@@ -194,6 +207,9 @@ def run_blocker(spec: dict) -> str | None:
     if spec.get("market") == "ou25" and leagues and NO_OU_HISTORY.issuperset(leagues):
         return ("We hold no Over/Under prices for this league, so this rule has never "
                 "been tested and running it would trade blind.")
+    for club in (spec.get("team"), spec.get("home_team"), spec.get("away_team")):
+        if club and not any(club in CLUBS.get(code, ()) for code in leagues or CLUBS):
+            return f"{club} is not in the league this rule is for this season."
     unread = unreadable_bounds(spec)
     if unread:
         return (f"This rule has a condition this agent cannot read yet ({', '.join(unread)}), "
@@ -256,8 +272,20 @@ def needs_sides(spec: dict) -> bool:
             or any(spec.get(k) for k in TEAM_LISTS) or needs_form(spec))
 
 
+def club_missing(spec: dict, ev: EventView) -> str | None:
+    """Which end a club this rule names is NOT playing at, or None."""
+    fx = ev.espn
+    home, away = (ev.home, getattr(fx, "home", None)), (ev.away, getattr(fx, "away", None))
+    for end in ("home", "away"):
+        club = spec.get(f"{end}_team")
+        if club and club_side(club, ev.code, home, away) != end:
+            return f"{end} team"
+    return None
+
+
 def _named(team: str | None, names) -> bool:
-    """Does `team` score as one of `names`? Alias-aware, same bar as a side."""
+    """Does `team` score as one of `names`? Alias-aware, same bar as a side. For the
+    operator's own lists; a rule from Create names one club, through clubs.py."""
     return bool(team) and any(team_score(n, team) >= MIN_SIDE_SCORE for n in names or ())
 
 
@@ -439,6 +467,11 @@ def is_full_match_event(title: str) -> bool:
     return m is None or m.group(1).strip().lower() == "more markets"
 
 
+def is_halftime_event(title: str) -> bool:
+    """The sibling that asks who leads at half-time."""
+    return bool(_HALFTIME_RE.search(title or ""))
+
+
 def teams_from_title(title: str) -> tuple[str, str] | None:
     clean = re.sub(r"\s+-\s+.*$", "", title or "").strip()
     m = _TITLE_RE.match(clean)
@@ -497,6 +530,28 @@ def parse_markets(event: dict) -> dict:
     return out
 
 
+def parse_halftime(event: dict) -> dict:
+    """The legs of "A vs. B - Halftime Result", under "ht" so that a rule on the
+    full match finds nothing to buy here, and in the shape of parse_markets' 1X2:
+    "A leading at halftime?", "A vs. B: Draw at halftime?", "B leading at halftime?"."""
+    out: dict = {"win": {}, "draw": None}
+    for m in event.get("markets") or []:
+        if m.get("closed") or m.get("active") is False:
+            continue
+        if str(m.get("sportsMarketType") or "").lower() != "soccer_halftime_result":
+            continue
+        q = str(m.get("question") or "").strip()
+        rem = q.split(": ", 1)[1] if ": " in q else q
+        leg, lead = _leg(m, "yes"), _LEADING_RE.match(rem)
+        if leg is None:
+            continue
+        if lead:
+            out["win"][lead.group("team").strip()] = leg
+        elif _DRAW_RE.search(rem):
+            out["draw"] = leg
+    return {"ht": out}
+
+
 def orientation(pm_home: str, pm_away: str, fixtures: list) -> tuple[str | None, object | None]:
     """'same' when Polymarket's first team is the real home side, 'swapped' when
     it is the away side, None when ESPN cannot say — a missing fixture, or names
@@ -513,6 +568,22 @@ def orientation(pm_home: str, pm_away: str, fixtures: list) -> tuple[str | None,
     return None, f
 
 
+def orientation_by_club(code: str, pm_home: str, pm_away: str,
+                        fixtures: list) -> tuple[str | None, object | None]:
+    """`orientation` through the league's club list, for what shared words cannot
+    settle: "KRC Genk" is ESPN's Racing Genk, and in Paris FC v Paris Saint-Germain
+    each name fits the other's. Without it a rule on such a club would never bet."""
+    pair = (club_of(code, pm_home), club_of(code, pm_away))
+    if None in pair or pair[0] == pair[1]:
+        return None, None
+    for f in fixtures:
+        if (f.home, f.away) == pair:
+            return "same", f
+        if (f.away, f.home) == pair:
+            return "swapped", f
+    return None, None
+
+
 @dataclass
 class EventView:
     code: str
@@ -526,6 +597,8 @@ class EventView:
 
 def _leg_for(team: str, legs: dict) -> dict | None:
     """The win leg whose question names `team` — alias-aware, and None on a tie."""
+    if team in legs:         # Espanyol de Barcelona's leg scores 1.0 for Barcelona too
+        return legs[team]
     scored = sorted(((team_score(name, team), leg) for name, leg in legs.items()),
                     key=lambda x: -x[0])
     if not scored or scored[0][0] < MIN_SIDE_SCORE:
@@ -533,6 +606,19 @@ def _leg_for(team: str, legs: dict) -> dict | None:
     if len(scored) > 1 and abs(scored[0][0] - scored[1][0]) < 1e-9:
         return None
     return scored[0][1]
+
+
+def result_legs(spec: dict, ev: EventView) -> dict:
+    """The win and draw legs this rule buys from: the full match's, or half-time's."""
+    return (ev.markets.get("ht") or {}) if spec.get("market") == "ht" else ev.markets
+
+
+def leg_label(spec: dict, ev: EventView, team: str | None) -> str:
+    """What was bought, as it reads on the agent's page. `team` None is the draw."""
+    if spec.get("market") == "ht":
+        what = f"{team} leading at half-time" if team else "Level at half-time"
+        return f"{what} — {fixture_title(ev.title)}"
+    return f"{f'{team} to win' if team else 'Draw'} — {ev.title}"
 
 
 def pick(spec: dict, ev: EventView) -> tuple[dict | None, str, str]:
@@ -548,11 +634,7 @@ def pick(spec: dict, ev: EventView) -> tuple[dict | None, str, str]:
         return None, "", "season"
     if needs_sides(spec) and ev.home is None:
         return None, "", "home/away not confirmed by ESPN"
-    if spec.get("home_team") and team_score(spec["home_team"], ev.home) < MIN_SIDE_SCORE:
-        return None, "", "home team"
-    if spec.get("away_team") and team_score(spec["away_team"], ev.away) < MIN_SIDE_SCORE:
-        return None, "", "away team"
-    bad = team_lists_fail(spec, ev.home, ev.away)
+    bad = club_missing(spec, ev) or team_lists_fail(spec, ev.home, ev.away)
     if bad:
         return None, "", bad
 
@@ -563,27 +645,28 @@ def pick(spec: dict, ev: EventView) -> tuple[dict | None, str, str]:
             return None, "", "no O/U 2.5"
         return ou[side], f"{'Over' if side == 'over' else 'Under'} 2.5 — {ev.title}", "ok"
 
-    if spec.get("market") != "1x2":
+    if spec.get("market") not in ("1x2", "ht"):
         return None, "", "market"
+    legs = result_legs(spec, ev)
     if side == "draw":
-        leg = ev.markets.get("draw")
-        return (leg, f"Draw — {ev.title}", "ok") if leg else (None, "", "no draw leg")
+        leg = legs.get("draw")
+        return (leg, leg_label(spec, ev, None), "ok") if leg else (None, "", "no draw leg")
     if side not in ("home", "away"):
         return None, "", "side"
 
     team, other = (ev.home, ev.away) if side == "home" else (ev.away, ev.home)
-    leg = _leg_for(team, ev.markets.get("win") or {})
+    leg = _leg_for(team, legs.get("win") or {})
     if leg is None:
         return None, "", "no leg for the backed team"
     fav = spec.get("fav_status")
     if fav:
-        opp = _leg_for(other, ev.markets.get("win") or {})
+        opp = _leg_for(other, legs.get("win") or {})
         if opp is None or leg.get("mid") is None or opp.get("mid") is None:
             return None, "", "favourite unknown"
         is_fav = leg["mid"] > opp["mid"]
         if (fav == "favorite") != is_fav:
             return None, "", "favourite filter"
-    return leg, f"{team} to win — {ev.title}", "ok"
+    return leg, leg_label(spec, ev, team), "ok"
 
 
 # ── the decision log (db/087) ────────────────────────────────────────────────
@@ -609,11 +692,11 @@ def is_decision(spec: dict, ev: EventView, why: str) -> bool:
     if why == "home/away not confirmed by ESPN":
         # A rule on named clubs: a decision only when one of them is playing,
         # or every unconfirmed fixture in the league would be logged against it.
-        names = [n for n in (spec.get("home_team"), spec.get("away_team"),
-                             *(spec.get("home_team_in") or ()), *(spec.get("away_team_in") or ()))
-                 if n]
-        if names:
-            return any(_named(t, names) for t in teams_from_title(ev.title) or ())
+        clubs = [n for n in (spec.get("home_team"), spec.get("away_team")) if n]
+        listed = [*(spec.get("home_team_in") or ()), *(spec.get("away_team_in") or ())]
+        if clubs or listed:
+            return any(club_of(ev.code, t) in clubs or _named(t, listed)
+                       for t in teams_from_title(ev.title) or ())
     return True
 
 
@@ -625,19 +708,21 @@ def would_buy(spec: dict, ev: EventView) -> tuple[dict | None, str]:
     if spec.get("market") == "ou25":
         leg = (ev.markets.get("ou25") or {}).get(side) if side in ("over", "under") else None
         return (leg, f"{side.capitalize()} 2.5 — {ev.title}") if leg else (None, "")
+    legs = result_legs(spec, ev)
     if side == "draw":
-        leg = ev.markets.get("draw")
-        return (leg, f"Draw — {ev.title}") if leg else (None, "")
+        leg = legs.get("draw")
+        return (leg, leg_label(spec, ev, None)) if leg else (None, "")
     if side in ("home", "away"):
         team = ev.home if side == "home" else ev.away
-        leg = _leg_for(team, ev.markets.get("win") or {}) if team else None
-        return (leg, f"{team} to win — {ev.title}") if leg else (None, "")
+        leg = _leg_for(team, legs.get("win") or {}) if team else None
+        return (leg, leg_label(spec, ev, team)) if leg else (None, "")
     return None, ""
 
 
 def fixture_title(title: str) -> str:
-    """The fixture a title belongs to: "A vs. B - More Markets" is A vs. B."""
-    return re.sub(r"\s+-\s+more markets\s*$", "", title or "", flags=re.I).strip()
+    """The fixture a title belongs to: "A vs. B - More Markets" is A vs. B, and so
+    is "A vs. B - Halftime Result"."""
+    return re.sub(r"\s+-\s+(more markets|half-?time result)\s*$", "", title or "", flags=re.I).strip()
 
 
 def decision_row(strategy_id: int, spec: dict, ev: EventView, stage: str, reason: str,
@@ -845,7 +930,7 @@ def write_trade(conn, strat: dict, ev: EventView, leg: dict, label: str, book: d
                    SET title = EXCLUDED.title, resolution_time = EXCLUDED.resolution_time
                 RETURNING id""",
                 (leg["condition_id"], leg["question"] or label,
-                 "over_under" if "2.5" in label else "1x2", ev.kickoff, json.dumps(meta)))
+                 MARKETS[strat["spec"]["market"]], ev.kickoff, json.dumps(meta)))
             market_id = cur.fetchone()[0]
             cur.execute("""
                 INSERT INTO paper_trades (strategy_id, market_id, outcome, entry_price, entry_odds,
@@ -993,20 +1078,24 @@ def run_once(dry_run: bool = False, adhoc_spec: dict | None = None) -> int:
     entered = considered = shadowed = 0
     decisions: list[dict] = []
     for raw in events:
-        if not is_full_match_event(raw.get("title") or ""):
+        half = is_halftime_event(raw.get("title") or "")
+        if not half and not is_full_match_event(raw.get("title") or ""):
             continue
         code = competition_code(raw)
         teams = teams_from_title(raw.get("title") or "")
         if not code or not teams:
             continue
         ev = EventView(code=code, title=raw.get("title") or "", kickoff=kickoff_of(raw),
-                       markets=parse_markets(raw))
+                       markets=parse_halftime(raw) if half else parse_markets(raw))
         to_ko = (ev.kickoff - now).total_seconds() / 60
-        live = [a for a in arms if to_ko <= a["window"]]
+        live = [a for a in arms if to_ko <= a["window"] and (a["spec"].get("market") == "ht") == half]
         if not live:
             continue
         if any(needs_sides(leg) for a in live for leg in flat_legs(a["spec"])) and code in ESPN_CODE:
-            orient, fixture = orientation(teams[0], teams[1], espn_around(code, ev.kickoff, espn_cache))
+            around = espn_around(code, ev.kickoff, espn_cache)
+            orient, fixture = orientation(teams[0], teams[1], around)
+            if orient is None:
+                orient, fixture = orientation_by_club(code, teams[0], teams[1], around)
             if orient == "same":
                 ev.home, ev.away = teams
             elif orient == "swapped":
@@ -1029,9 +1118,10 @@ def run_once(dry_run: bool = False, adhoc_spec: dict | None = None) -> int:
                 continue
             if vid is None:
                 considered += 1
+                legs = result_legs(spec, ev)
                 cids = [x["condition_id"] for x in (
-                    list((ev.markets.get("win") or {}).values())
-                    + [ev.markets.get("draw")]
+                    list((legs.get("win") or {}).values())
+                    + [legs.get("draw")]
                     + list((ev.markets.get("ou25") or {}).values())) if x and x.get("condition_id")]
                 if conn is not None and already_in(conn, strat["id"], cids):
                     continue

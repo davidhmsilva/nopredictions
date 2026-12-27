@@ -11,20 +11,21 @@ import { OddsToggle } from './OddsToggle'
  *  idea into an agent, look after your agents, or copy someone else's. The
  *  odds boards, the Game Center, team pages, results and the Wallet left the
  *  product that day — the user's call — and their URLs redirect here
- *  (next.config.mjs). Home is the brand mark, not a tab. */
+ *  (next.config.mjs). Home is Create (2026-12-22), so its tab is the one lit there. */
 export const TABS: {
   href: string
   label: string
   hint: string
   Icon: (p: { className?: string }) => JSX.Element
 }[] = [
-  { href: '/create',      label: 'Create',      hint: 'Idea to agent',  Icon: IconCreate },
+  { href: '/create',      label: 'Create',      hint: 'Idea to agents', Icon: IconCreate },
   { href: '/agent',       label: 'My agents',   hint: 'Run and manage', Icon: IconAgent },
   { href: '/marketplace', label: 'Marketplace', hint: 'Copy an agent',  Icon: IconMarket },
 ]
 
 function isActive(pathname: string, href: string): boolean {
-  return pathname === href || pathname.startsWith(href + '/')
+  const at = pathname === '/' ? '/create' : pathname
+  return at === href || at.startsWith(href + '/')
 }
 
 /** Who is signed in, and the controls that change it.
@@ -179,7 +180,7 @@ export function AppNav() {
             <span className="np-brand-mark" aria-hidden="true" />
             <span className="np-brand-text">
               <span className="np-brand-name">NOPREDICTIONS</span>
-              <span className="np-brand-sub">Your idea, as an AI agent.</span>
+              <span className="np-brand-sub">Your idea, as AI agents.</span>
             </span>
           </Link>
 
@@ -227,7 +228,7 @@ export function AppFooter() {
       <div className="np-footer-inner">
         <div className="np-footer-brand">NOPREDICTIONS</div>
         <div className="np-footer-note">
-          AI agents for prediction markets. Describe an idea and get an agent that trades it, run
+          AI agents for prediction markets. Describe an idea and get agents that trade it, run
           your own, or copy one that is already working. Every number is measured, and nothing
           here is a tip.
         </div>

@@ -3417,6 +3417,48 @@ On the 2,208: new table 0.476 (Brier 0.2334), PM in-play mid 0.476 (Brier 0.2325
 minute and the total. The table is the measuring stick, not a reason to trade. Next test, if
 any: the same slope on the Under side only, and per league, pre-registered, forward.
 
+## One idea, several agents: what was measured (2026-12-22)
+
+The operator's call: the home page asks one thing, one idea becomes up to five agents, the
+person picks which ones run, and someone with no idea can press "Just make me money" and get
+ours.
+
+**A rule about one club needs the league's list of clubs, not a score.** `team_score` answers
+"could these two be the same club?". That is the right question for a fixture, with two names
+and a kick-off to agree on, and the wrong one for a rule on one club: "Paris FC" scores 1.0
+against "Paris Saint-Germain", "RCD Espanyol de Barcelona" 1.0 against "Barcelona". So
+`clubs.json` holds each league's clubs under ESPN's names (584 in 31 leagues) and `clubs.py`
+asks which one of them a name is. A tie is nobody. On real names:
+- Polymarket's next 14 days, full match and half-time: both clubs found on 243 of 243.
+- The live poll, api-football's names, 580 recent fixtures: each club at its right end on
+  555 of 555 of our leagues' games.
+- It confirms sides that shared words could not, so no rule naming a side had ever been able
+  to bet on them: "KRC Genk" is ESPN's Racing Genk, "St. Truidense VV" Sint-Truidense,
+  "Oud-Heverlee Leuven" OH Leuven.
+
+**ESPN's list moves on as soon as a calendar season ends.** On 2026-12-22 `swe.1` already had
+the two promoted clubs in place of Halmstads BK and Degerfors IF, both still "season 2026".
+
+**Half-time result** is a sibling event, "A vs. B - Halftime Result", with three Yes/No markets
+(`soccer_halftime_result`): 114 of 114 had both wins and the draw. `bt_features` holds the
+half-time score and no half-time price, so such a rule is counted, not priced.
+
+**Our five**, at Pinnacle's close, 1 unit a bet, and the same rule running on Polymarket since
+October (#23, #30, #32, #34, #33):
+
+| rule | bets | yield ±95% | CLV | running so far |
+|---|---|---|---|---|
+| Serie A away at 1.70-2.30 | 804 | +14.0% ±6.9 | +0.62% | +1.10u on 25 |
+| Atlético Madrid at home, 2.00 or shorter | 222 | +13.4% ±7.6 | +0.36% | −1.70u on 3 |
+| La Liga home at 1.30-1.50 | 444 | +9.8% ±5.4 | +1.39% | −3.26u on 9 |
+| Galatasaray at home, 2.00 or shorter | 206 | +12.1% ±8.1 | +0.15% | +0.66u on 4 |
+| Serie B draws at 2.70-3.30 | 3,604 | +6.0% ±4.8 | +1.05% | −6.72u on 42 |
+
+⚠️ They were picked as the best of a scan of many, so the past flatters them, and the page says
+so. Running, the five together are at −9.92u on 83 bets: too few to say anything, and not a
+number to advertise. Eredivisie draws at 4.50-7.00 (977 bets, +19.6% ±14.0) stayed out because
+its CLV is −2.53%, which the page itself calls luck.
+
 ## Price Reader: an agent that reads only the price, in every sport (2026-11-06)
 
 The operator's brief: an agent that tries to call a result in any Polymarket sports market, in
@@ -3461,3 +3503,40 @@ shadow, 21 skipped on the book (mostly spreads of 5-8pp that Gamma had shown ins
 that fired: grid_no 7, pre_favourite 5, pre_steam 3, live_leader 1. post_sweep found nothing:
 ended events' tokens sit at 0.999 / 1 or have no book, as the sweep observer saw. The move arms
 need 10 minutes of their own memory after any restart.
+
+### Price Reader reads behaviour, from the trade tape (2026-11-07)
+
+The operator: "reading the price" means finding patterns and behaviour in the market that may
+signal something, such as drifting odds or many people backing the same thing and moving the
+odd. So six arms now read behaviour (db/090 adds `signal` to each position: the flow for and
+against, the wallets, the biggest bet, the move).
+
+🔑 **Polymarket's whole taker tape is public and cheap.** `data-api /v2/trades` with no market
+filter, `taker_only=true`, `limit=1000`, newest first, paged with `cursor` = `next_cursor`:
+1,000 fills cover ~65-85 s of the whole venue (~700-900 fills a minute). ⚠️ The plain first-page URL
+is a CloudFront copy kept 5 minutes (`cache-control: public, max-age=300`): read through it, the
+newest fill is 2-7 minutes old and new fills arrive in 5-minute lumps (the "~1 minute late" first
+measured was the copy's age). A URL of its own (`_=<unix time>`) is a CloudFront miss and the newest
+fill is ~2 s old (2026-11-07). Cursor pages are new URLs and were never stale. Each row has `proxy_wallet`, the taker's `side`, `token_id`, `condition_id`, `size`,
+`price`, `timestamp`, `transaction_hash`. 26 minutes = 32 pages = 32,000 fills, 5.3 s; 5,806 of
+them on the ~23,000 sports tokens in the window, $1.05M. Gamma's `volumeNum` did NOT change in
+77 s on any of 10,809 markets: it is cached, useless for minute flow.
+
+A taker BUY of one outcome and a SELL of the other are one opinion; flow is read on a token
+with its complement. Arms: money_in ($2k+ net in 30 min, 65%+ of the flow, price +2pp),
+crowd (12+ wallets, 75%+ of those trading it, $500+), big_bet (one buy ≥ $3k in 10 min, price
+≤ 2pp past it), thin_move (pre-match only: 5pp in 30 min on < $200 → buy the faller),
+day_steam / day_drift (Gamma `oneDayPriceChange` ±6pp, last 3 h). First live read, one cycle:
+"78 different wallets backed Sevilla to win in 30 min, 26 the other", "one bet of $20,000 on
+Over 3.5 at 0.628", money_in "$18,204 net on Over 3.5, +46.5pp" (in play, after a goal).
+
+Two things the first read showed. **In play a price falls with no trade** when a goal goes in or
+the clock runs (makers move their quotes): thin_move flagged "Over 1.5 −29.5pp on $125" — that is
+information, so thin_move is pre-match only. **day_steam and day_drift are one market from two
+sides**: booking both pays the spread and fee twice for no position, so day_drift starts
+watched (books only if the review's resume rule clears it), and no arm books a token whose
+complement an open booked position already holds. The review's exclusions now also take a phase
+off an arm ("phase:live" / "phase:pre"), not only a sport. Priors still apply: following a
+pre-match PM shortening lost in football (H-STEAM-FOLLOW), and 24-48 h flow was a martingale
+(H-PM-FLOW); informed WALLETS did beat the close, which is the next arm worth building
+(smart_money: wallets whose own settled record on the tape beats their prices).

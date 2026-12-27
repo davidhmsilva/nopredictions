@@ -18,7 +18,7 @@ const VERDICT_N = 200
 export function MarketCard({ a, relation }: { a: AgentSummary; relation: Relation }) {
   const fmt = useOddsFormat()
   const settled = settledOf(a)
-  const bt = a.backtest?.stats
+  const bt = a.backtest && 'stats' in a.backtest ? a.backtest.stats : null
   const live = isInplaySpec(a.spec)
   return (
     <article className="mk-card">
