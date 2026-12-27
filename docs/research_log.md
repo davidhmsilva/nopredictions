@@ -2652,6 +2652,40 @@ alternates that "best" is largely model error the haircut is meant to absorb.
 Nothing here is evidence the choice is wrong; it is a reason the EDGE arm's
 `sharp_exact` bets are the only ones worth reading a yield off.
 
+### The decline was old odds, and v2 stops using them (2026-12-27)
+
+At 225 settled bets the record was +4.99u before the fee and −0.49u after it, down
+from a peak of +18.9u on 11-08. The Odds API plan (500 credits a month, shared by
+three agents) runs out mid-month. A FORCED bet then took the best EV against
+whatever snapshot was left, 2 hours to 10 days old.
+
+- **The record**: 35 forced bets on odds older than 25 minutes, −10.3u net; the
+  other 190, +9.8u net. Forced bets on odds under 20 minutes old returned +12.1%
+  gross [−5.6, +29.3] (n=129), on odds over 3 hours old −37.3% [−72.5, +3.3] (n=29).
+  Permutation p = 0.02, one-sided, and the split was chosen after looking.
+- **The replay**, which does not depend on results: on `nfl_candidates`, choose with
+  the line of h hours ago at the current ask, then score that pick on the fresh line.
+  Net EV given up against the fresh pick: 2-6h −1.31pp [−2.01, −0.70] (50 games),
+  6-14h −1.82 [−2.66, −1.09] (37), 14-30h −2.20 [−2.88, −1.54] (42). At 14-30h the
+  old line claimed +1.34% and the fresh one said −2.70%.
+- **What it does not show**: an edge. The best fresh pick per game is worth about
+  0% after the fee (−0.01, −0.09 and −0.50% in the three samples), and forced bets on
+  fresh odds still lose 0.6% to Polymarket's close.
+
+**obs_version 2**: a forced bet uses an Odds API line at most 25 minutes old, else
+DraftKings' current line from ESPN's scoreboard (free), else Polymarket's mid. An
+edge bet still needs a fresh Odds API line. Reading the sharp close no longer
+spends the credit reserve. Every game is still bet. `--report` splits by version.
+
+**Resting a bid instead of taking, screened on the same table**: 661 tokens on the
+exact Pinnacle lines, 156 games, a bid joined at the first snapshot and called filled
+when a later ask reached it. The 213 filled ended −1.22% [−1.51, −0.94] against the
+last mid and −1.45% [−1.90, −0.98] against the last sharp line; the 448 not filled
+ended +2.41%. So the +0.60% measured at the bid does not survive being filled when
+the bid is left alone for hours. Snapshots are sparse and fills at the bid without
+the ask reaching it are missed, so this is a harsh reading. Next test: a bid
+repriced on every new line, on a tape that records trades.
+
 ### A result before the venue says so (2026-09-20)
 
 The record read OPEN for hours on games everyone had watched finish. Not a bug
