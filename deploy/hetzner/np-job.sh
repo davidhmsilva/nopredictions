@@ -67,6 +67,10 @@ case "$job" in
     exec python unl_agent.py --once >> unl_agent.log 2>&1 ;;
   nba-agent)
     exec python nba_agent.py --once >> nba_agent.log 2>&1 ;;
+  nba-confirm)
+    # Shadow of nba-agent (H-NBA-CONFIRM, db/094): its bets priced again 30 min later.
+    # Writes its own two tables, never a trade; spends no Odds API credit.
+    exec python nba_confirm_shadow.py --once >> nba_confirm_shadow.log 2>&1 ;;
   nfl-live)
     exec python nfl_live_recorder.py --once >> nfl_live_recorder.log 2>&1 ;;
   factory-run)

@@ -2947,6 +2947,46 @@ defect; requoting to the live best bid is a v2 with its own `obs_version`.
 ⚠️ Read `close − bid` on filled rows first (tens to hundreds of fills), yield
 much later; never pool with the EDGE / FORCED arms.
 
+### H-NBA-CONFIRM: is the edge still there 30 minutes later? (shadow, written 2026-12-30)
+
+**Why.** Read-only review of #28 on 2026-12-29, games 10-29 → 12-28: 359 bets,
++7.50u net of the fee (+2.1% ±11.6), and the price it bought closed worse than it
+paid: net CLV **−3.3% ±1.1**, −3.6% ±1.4 on the 210 under the v4 rules. On the 198
+bets with DraftKings at both ends, DraftKings gave back **79%** of its gap to
+Polymarket by tip-off and Polymarket closed 10%. Part of that is selection (we bet
+when DraftKings is furthest out). The claimed EV says nothing about CLV (r = 0.00 ±0.10).
+
+**What the recorded boards say about waiting.** The agent stops pricing a game once
+it bets, so its own bets cannot be replayed. Its weak signals can: first `dk_exact`
+token of a game at EV 1-3%, not bought, followed on 133 games. After 30 minutes the
+gap was 2.7 → **1.6pp** (DraftKings −0.86, Polymarket +0.25) and **40%** still passed;
+at 60 minutes 1.2pp and 27%; at 120, 0.75pp and 14%. ⚠️ Weaker signals than the ones
+the agent bets, and a game leaves the sample when the agent bets it.
+
+**The arm.** `agent/nba_confirm_shadow.py`, db/094, `np-nba-confirm.timer` (40 s after
+the agent). The signal is the bet the agent placed. Between 30 and 60 minutes later the
+same token is priced by the agent's own functions and gates at its CLOB ask:
+`confirmed` (the shadow buys at that ask) or `gone` (no bet; a later edge on the game
+starts a new wait). `missed` and `too_late` are counted, never judged.
+
+- 🔑 **It cannot reach the agent.** Own process, lock and timer; `nba_agent.py` is
+  imported and not modified; it writes `nba_confirm_signals` and `nba_confirm_readings`
+  and nothing else; it never spends an Odds API credit. Tests hold each of these, and
+  one runs `nba_agent.run_once` and the shadow on 150 boards and asks for the same bet.
+- **Verdict, fixed before the first row:** mean net CLV on the first 100 shadow bets
+  with a close, then on the first 200. Interval above 0 passes, below 0 fails.
+- **Readings** every 5 minutes from the bet to tip-off, so other waits (10, 15, 60,
+  120 min) and a bid posted at confirmation are read off the same rows. Exploratory.
+
+```bash
+python nba_confirm_shadow.py --once --dry-run   # real prices, nothing written
+python nba_confirm_shadow.py --report
+python -m pytest tests/test_nba_confirm_shadow.py -q
+```
+
+To switch it on: apply db/094, merge into the deploy branch, pull on the server,
+dry-run there, then `systemctl enable --now np-nba-confirm.timer`.
+
 ## Close Forecast — maker bids on where the price will close (paper, 2026-10-10)
 
 By the operator's direction: the skill this project is after is **knowing
