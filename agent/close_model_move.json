@@ -1,0 +1,68 @@
+{
+ "version": 2,
+ "target": "move",
+ "trained_at": "2026-12-27T20:39:56+00:00",
+ "hypothesis": "H-STATS-CLOSE",
+ "features": [
+  "l0",
+  "x_gd_f",
+  "x_gd_s",
+  "x_sot_f",
+  "x_sot_s",
+  "x_sh_s",
+  "x_mres",
+  "x_rest",
+  "is_home"
+ ],
+ "coef": [
+  -0.042657,
+  0.023013,
+  0.015488,
+  0.012745,
+  -0.019625,
+  0.005924,
+  -0.053623,
+  -1.4e-05,
+  0.03575
+ ],
+ "intercept": -0.04819,
+ "alpha": {
+  "gd_f": 0.2,
+  "gd_s": 0.06,
+  "sot_f": 0.2,
+  "sot_s": 0.06,
+  "sh_s": 0.06,
+  "mres": 0.1
+ },
+ "min_games": 8,
+ "rest_cap": 14,
+ "seasons": [
+  2012,
+  2025
+ ],
+ "n_rows": 198050,
+ "leagues": [
+  "BEL-JPL",
+  "ENG-CH",
+  "ENG-CON",
+  "ENG-L1",
+  "ENG-L2",
+  "ENG-PR",
+  "ESP-L2",
+  "ESP-LL",
+  "FRA-L1",
+  "FRA-L2",
+  "GER-BL1",
+  "GER-BL2",
+  "GRE-SL",
+  "ITA-SA",
+  "ITA-SB",
+  "NED-ED",
+  "POR-PL",
+  "SCO-CH",
+  "SCO-L1",
+  "SCO-L2",
+  "SCO-PR",
+  "TUR-SL"
+ ]
+}

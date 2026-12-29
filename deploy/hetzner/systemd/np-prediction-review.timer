@@ -1,0 +1,12 @@
+# prediction_review.py — the Prediction Agent's weekly review, Mondays
+[Unit]
+Description=NOPREDICTIONS timer prediction-review
+
+[Timer]
+OnCalendar=Mon *-*-* 06:30:00 UTC
+Persistent=true
+AccuracySec=1s
+Unit=np-job@prediction-review.service
+
+[Install]
+WantedBy=timers.target

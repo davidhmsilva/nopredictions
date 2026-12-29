@@ -76,6 +76,7 @@ riding the AI + prediction-markets wave simultaneously.
 │   ├── .env                           ← DB connection string + API keys (gitignored)
 │   └── tests/
 │       └── test_stage_a_end_to_end.py
+├── deploy/hetzner/                    ← VPS: systemd units + np-job.sh + MIGRATION.md ✅ NEW
 ├── db/
 │   ├── 001_schema.sql                 ← deployed ✅
 │   ├── 002_seeds.sql                  ← deployed ✅
@@ -94,6 +95,7 @@ riding the AI + prediction-markets wave simultaneously.
 │   ├── soccer_line_model.py           ← Dixon-Coles fitted to sharp 1X2 + total ✅ NEW
 │   ├── nba_agent.py                   ← NBA Every Game (paper) ✅ NEW 2026-10-06
 │   ├── nba_model.py                   ← NBA margin/total model anchored on Pinnacle ✅ NEW
+│   ├── nba_maker.py                   ← NBA maker bids: both sides, ML + main spread ✅ NEW 2026-10-25
 │   ├── close_model.py                 ← forecasts where a 1X2 price will CLOSE (H-STATS-CLOSE) ✅ NEW 2026-10-10
 │   ├── close_maker_agent.py           ← Close Forecast: paper maker bids on PM from that forecast ✅ NEW
 │   ├── factory/v2/                    ← Factory v2, pre-match: families, CLV, power gate, locked holdout ✅ NEW 2026-10-10
@@ -103,8 +105,9 @@ riding the AI + prediction-markets wave simultaneously.
 │   ├── market_flow.py                 ← whale activity + smart money signals ✅
 │   ├── live_tracker.py                ← rolling-window pressure signals ✅
 │   ├── pressure_agent.py              ← Live Pressure Overs + drives the HT arm ✅
-│   ├── ht_pressure_agent.py           ← Live Pressure HT Over 0.5 (first half) ✅
-│   ├── fav_pressure_agent.py          ← Live Pressure Favourite HT ✅
+│   ├── ht_pressure_agent.py           ← first-half observations (s17 archived 2026-10-12, still observing) ✅
+│   ├── ht_under_agent.py              ← Low Pressure HT Under 0.5, rides on those rows ✅ NEW
+│   ├── fav_pressure_agent.py          ← Favourite Pressing HT (replaced s18 on 2026-10-12) ✅
 │   ├── first_half_table.py            ← empirical P(goal before HT | 0-0 at m) ✅
 │   ├── favourite_ht_table.py          ← empirical P(fav leads at HT | 0-0 at m) ✅
 │   ├── sim/                           ← Monte Carlo match simulator ✅ NEW
@@ -440,8 +443,10 @@ python sim_demo.py                         # sanity-check sim vs analytical Pois
 | Strategy 7 — Sim Model In-Play | ✅ NEW — same MC sim from in-play state |
 | Over Late Goals — observation | 🔬 Paper only, no orders. Fair value known, PM side unmeasured |
 | Live Pressure Overs (strategy 16) | 🔬 Paper only — the only agent still running. **obs_version 4** (book gates, db/037) |
-| Live Pressure HT Over 0.5 (strategy 17) | 🔬 Paper only, first-half arm of the same signal. **obs_version 4** (min odds 1.75 + armed monitoring) |
-| Live Pressure Favourite HT (strategy 18) | 🔬 Paper only, favourite ahead at HT. **obs_version 3** (rolling reading, entry to 40') |
+| Live Pressure HT Over 0.5 (strategy 17) | 🗄️ Archived 2026-10-12 (308 bets, −11.0% net, failed its gate). Still observes: the Under arm reads its rows |
+| Low Pressure HT Under 0.5 | 🔬 Paper only, first-half Under in quiet games, on s17's rows. db/076 |
+| Live Pressure Favourite HT (strategy 18) | 🗄️ Archived 2026-10-12 (154 bets, −11.4% net). Replaced by Favourite Pressing HT |
+| Favourite Pressing HT | 🔬 Paper only, favourite ahead at HT on its own pressure for the minute. **obs_version 5**, db/075 |
 | Monte Carlo sim engine | ✅ Vectorized, 50k sims in <600ms; passes Poisson sanity |
 | InjuryTracker + MarketFlow | ✅ Real-time injury / whale-money signals |
 | Resolver | ✅ Settles trades + calculates CLV |
@@ -531,6 +536,12 @@ expect to have to widen the universe before it is reachable.
 
 ## Live Pressure HT Over 0.5 — first-half arm (paper, 2026-08-19)
 
+🗄️ **Archived 2026-10-12.** It passed its n ≥ 200 gate and failed it: 308 bets,
+−11.0% net, CI[−22,+0]. The arm still observes, but `strategy_id()` returns
+None for a retired strategy, so it buys nothing. Its rows feed
+[Low Pressure HT Under 0.5](#low-pressure-ht-under-05--the-other-side-of-the-same-rows-paper-2026-10-12).
+This section is its history.
+
 Same signal as Live Pressure Overs, one market over. The rule: a fixture is still
 **0-0**, the clock has passed **15 minutes**, and those first 15 minutes were
 played at **high pressure** → buy PM **"1st Half O/U 0.5"** (over), 1u, paper —
@@ -619,6 +630,10 @@ v5 gives up stays countable.
 
 ## Live Pressure Favourite HT — third arm (paper, 2026-08-19)
 
+🗄️ **Archived 2026-10-12** and replaced by
+[Favourite Pressing HT](#favourite-pressing-ht--the-favourites-own-pressure-for-the-minute-paper-2026-10-12).
+This section is its history.
+
 Buy the pre-match favourite to be **ahead at half time**, but only once it has
 shown it is living up to the price. Strategy id **18**, hypothesis
 `H-PRESSURE-FAV`, table `fav_ht_observations` (db/034), view `v_fav_ht_trades`.
@@ -687,11 +702,70 @@ entry window runs to 40'. Same thresholds, same book gates.
 
 ---
 
+## Favourite Pressing HT — the favourite's own pressure for the minute (paper, 2026-10-12)
+
+It replaces strategy 18, by the operator's decision, with rules he confirmed.
+Same daemon, same table (`fav_ht_observations`, **obs_version 5**), same
+market. Hypothesis `H-FAV-PRESS-REL`, migration db/075.
+
+**The rule.** Buy "<favourite> leading at halftime?" Yes **at the ask**, 1u,
+paper, once per fixture, at the first poll where all of these hold:
+- the pre-kickoff favourite is ≥ 0.50;
+- the score is 0-0, between 15' and 40';
+- the favourite's own `fav_pressure_now` is at least the frozen bar for its
+  minute (`FAV_PRESS_BAR`): 15-19' **25.6** · 20-24' **29.3** · 25-29' **26.2**
+  · 30-34' **27.3** · 35-40' **26.9**;
+- the book is clean, as in s18 (spread ≤ 3pp, two-sided, ≥ $25 ask, ask ≤ 0.85).
+
+There is **no dominance term and no odds filter.** It settles on Polymarket's
+resolution.
+
+**Why strategy 18 went.** Against the price, the underdog's pressure also
+raised the chance the favourite led at the break. Its coefficient was +0.61
+per percentile, beside +0.69 for the favourite's own. So dominance (favourite
+minus underdog) cancelled the signal: 117 clean-book entries under that gate
+made −8.4%, and the live record was 154 bets at −11.4% net.
+
+**What separated** the favourite's own pressure, relative to its minute
+(359 clean-book fixtures, one bet each):
+- top third **+6.8%**, bottom third **−24.0%**;
+- a difference of **+30.8pp CI[+4,+60]**, the same in both halves of the
+  period, both obs_version groups, and home and away.
+
+⚠️ **The level is not established:** +6.8% CI[−13,+28], and +1.4% on the
+v3-v4 axis alone. The bar is the 2/3 quantile on clean-book v3-v4 rows, frozen
+on 2026-10-12. **Never refit it to later rows**, because that turns the forward
+test back into a backtest. It fires on about 2.3 fixtures a day on ESPN-era
+rows. 91 groups were scanned to find it, which is why only rows from v5 on
+count.
+
+Three sub-rules are **registered, not traded**:
+- **`-A`, favourite 50-60%:** a subset of the strategy's own trades, so it
+  is read straight off its record.
+- **`-B`, odds 4.00+, and `-C`, 30-34':** both enter later than the
+  strategy does, so they are read off the observation rows. 64 of B's 82
+  fixtures are also in C.
+
+On shuffled outcomes, the best of the 13 cuts reached +27% one time in seven.
+
+**Verdict:**
+- **Primary:** the top third beats the bottom third on forward observation
+  rows, CI clear of zero. That needs about 200 fixtures a side, roughly 3-4
+  months.
+- **Money:** net yield CI clear of zero after the fee, which needs thousands of
+  bets.
+
+`--report` prints one paper line per strategy, so the archived s18 record never
+pools with this one. `strategy_id()` refuses a retired strategy.
+
+---
+
 ## Favourite Swing — ticks and a control arm (db/078, 2026-10-20)
 
 `agent/fav_swing_agent.py` (H-FAV-SWING, db/061, the user's rule of 2026-09-29):
 buy a 1.30-1.50 kick-off favourite that presses while level, sell 5 minutes
-after any goal, hold to the end if none. Runs inside `pressure_agent.py`.
+after the first goal (a further goal does not restart the clock), hold to
+the end if none. Runs inside `pressure_agent.py`.
 
 At 18 settled positions (10-09 → 10-18): **−2.32u, ROI −13%**. When a goal came
 after entry the favourite scored it 11 times in 13 (+0.20u each); the loss is the
@@ -1405,6 +1479,49 @@ on both ends by construction: consulted only inside 15-40' on a fixture still
 0-0, dropped by `prune()`, and never a substitute for a live reading anywhere it
 is recorded.
 
+## Low Pressure HT Under 0.5 — the other side of the same rows (paper, 2026-10-12)
+
+By the operator's decision, with rules he confirmed. `agent/ht_under_agent.py`
+decides on s17's rows inside `pressure_agent.py`, so it costs no api-football
+call. Its columns are `under_*` on `ht_pressure_observations`. Migration
+db/076, hypothesis `H-HT-UNDER-QUIET`.
+
+**The rule.** Buy the "1st Half O/U 0.5" **Under**, 1u, once per fixture, at
+the first poll where all of these hold:
+- the score is 0-0, between 15' and 40';
+- s17's `pressure_now` (both ends) is **below** the frozen ceiling for its
+  minute (`LOW_PRESS_BAR`): 15-19' **11.4** · 20-24' **13.6** · 25-29' **12.8**
+  · 30-34' **12.5** · 35-40' **13.2**. A match with no reading is never quiet;
+- both books are two-sided, with spread ≤ 6pp, ≥ $25 at the ask and an ask
+  ≤ 0.85.
+
+The price is the **Under's own CLOB ask**, read only when every other gate has
+passed; it is never 1 − the Over's bid. The order is a **taker** order: a
+resting Under bid fills the instant a goal kills it. It settles on Polymarket's
+resolution of the Under token.
+
+**Why.** On 1,379 clean-book fixtures the Over's ask sits 3.3pp above what
+happens, while the Under's is fair (+0.03pp). So the Under at the ask loses
+about the fee (−2.5%). In quiet games:
+- the bottom third of pressure made **+0.9% CI[−8,+10]**;
+- with this exact bar on v6-v7, **+4.1% on 279 fixtures**. That is in-sample,
+  because the bar was fitted on those rows.
+
+The ceiling is the 1/3 quantile on clean-book obs_version 6-7 rows. **Never
+refit it.** It fires on about 5.8 fixtures a day on ESPN-era rows.
+
+**Verdict.**
+- **Separation:** quiet versus pressing Under yield on forward observation
+  rows, about 1,000 fixtures a side for the ~9pp seen.
+- **Money:** +2% at odds of about 2.0 takes about 10,000 bets.
+
+```bash
+cd agent && source ../ingest/.venv/bin/activate
+python ht_under_agent.py --report
+python ht_under_agent.py --settle        # also run by pressure_agent.py --settle
+python -m pytest tests/test_ht_under_agent.py -q
+```
+
 ## The site is two products now — SaaS + the agent (2026-09-06)
 
 `nopredictions.com` was a waitlist landing plus a public record of a paper
@@ -1748,6 +1865,17 @@ the first Git build ran at the repo root, found no `package.json` and failed
 (`missing_pages_app`). A failed deploy never replaces the live one.
 `cd site && vercel --prod --yes` still works for a manual deploy.
 Web Analytics is on too: `<Analytics />` in `app/layout.tsx`.
+
+## Off the Mac — a Hetzner VPS under systemd (2026-09-26, prepared, not cut over)
+
+`deploy/hetzner/`: `np-job.sh` holds every command the Mac crontab and launchd
+ran (same flags, `AF_COUNTER_NAME`s and logs); `systemd/` has two templates
+(`np-daemon@` for pressure + settled-sweep, `np-job@` oneshot) and 14 timers.
+`cron_guard.sh` is not used there: `Persistent=true` covers missed runs and a
+oneshot cannot overlap itself. Daily times are written in UTC (stage-a 05:00,
+factory grid 04:00 — the Mac's 07:00/06:00 at UTC+2). Steps, the cut-over order
+and rollback: `deploy/hetzner/MIGRATION.md`. ⚠️ Never both machines at once, and
+the server's `.env` omits `POLYMARKET_PRIVATE_KEY`.
 
 ## The anon key could TRUNCATE the research — closed 2026-09-08
 
@@ -2176,6 +2304,48 @@ example hit a sign-in wall, so a visitor never saw what either one does.
   report behind "Show the full analysis". `WalletProfile.recent` is site-only;
   the Python has no equivalent and `--verify-site` does not read it.
 
+## The Game Center's CHEAP cards — corrected, and on the record (2026-10-26)
+
+Asked by the user: "if I back every CHEAP card long-term, do I make money?"
+Not known, and the cards were biased towards saying yes on Unders.
+
+**The late-goal table runs low on the fixtures Polymarket lists.** Measured on
+`pressure_observations` (PM-listed, api-football finals, one row per fixture
+per even minute), out of sample by date: the real rate beat the table by
+**+2.0pp on one more goal and +3.3pp on two**, in every minute band (+10pp on
+the 143 Big-5 fixtures, so it is not only the imported leagues). Every Under
+therefore read cheap and every Over rich for that alone.
+`agent/late_goals_recalibrate.py` fits `logit(p') = logit(p) + a + b·(m−55)/35`
+per rung on 1,189 fixtures (a = +0.13 / +0.22) and writes
+`site/app/lib/late_goals_calibration.json`. Out of sample the bias falls to
+−0.8 / −0.6pp and log loss improves. `gamecenter.lateGoalRate` applies it
+**only if the calibration's `table_built_at` matches the table's** — rebuild the
+table, refit this. `looks.ts` now uses that one lookup (it had its own copy);
+cards say "corrected for PM games". ⚠️ The pressure agents' own copy of the
+table is untouched.
+
+**A disputed score builds no goal card.** Rizespor v Trabzonspor, 33': the
+live score said 1 goal, the ladder already priced 2, and the page called Under
+2.5 at 10.00 "+18.9pp cheap". When the live total and a certain ladder total
+disagree, `buildLooks` builds nothing — a wrong score always looks like edge
+(the sweep's phantom goals, again).
+
+**The forward record** — `look_observations` (db/081, RLS on, no grants):
+`site/scripts/record-looks.ts` builds each live fixture's payload with the
+page's own route handler and writes every CHEAP card on a real book, once per
+(fixture, card, score), with the raw and corrected fair. `--settle` pays on
+the CLOB `winner` flag of the token; `--report` prints hit vs ask vs fair and
+1u net of the fee. Read hit vs ask first; a yield needs thousands of rows.
+
+```bash
+cd site && set -a && source .env.local && set +a
+NP_PUBLISHER=1 npx tsx scripts/record-looks.ts --dry-run   # one cycle, nothing written
+NP_PUBLISHER=1 npx tsx scripts/record-looks.ts             # forever, 60s (BOARDS_DIR reads the publisher's scout.json)
+NP_PUBLISHER=1 npx tsx scripts/record-looks.ts --settle
+NP_PUBLISHER=1 npx tsx scripts/record-looks.ts --report
+cd ../agent && python late_goals_recalibrate.py --dry-run  # refit report
+```
+
 ## Results against the price — Yesterday · Today · Tomorrow (2026-09-29)
 
 `/results/<day>`: every finished Polymarket soccer fixture of a day, with the
@@ -2482,6 +2652,40 @@ alternates that "best" is largely model error the haircut is meant to absorb.
 Nothing here is evidence the choice is wrong; it is a reason the EDGE arm's
 `sharp_exact` bets are the only ones worth reading a yield off.
 
+### The decline was old odds, and v2 stops using them (2026-12-27)
+
+At 225 settled bets the record was +4.99u before the fee and −0.49u after it, down
+from a peak of +18.9u on 11-08. The Odds API plan (500 credits a month, shared by
+three agents) runs out mid-month. A FORCED bet then took the best EV against
+whatever snapshot was left, 2 hours to 10 days old.
+
+- **The record**: 35 forced bets on odds older than 25 minutes, −10.3u net; the
+  other 190, +9.8u net. Forced bets on odds under 20 minutes old returned +12.1%
+  gross [−5.6, +29.3] (n=129), on odds over 3 hours old −37.3% [−72.5, +3.3] (n=29).
+  Permutation p = 0.02, one-sided, and the split was chosen after looking.
+- **The replay**, which does not depend on results: on `nfl_candidates`, choose with
+  the line of h hours ago at the current ask, then score that pick on the fresh line.
+  Net EV given up against the fresh pick: 2-6h −1.31pp [−2.01, −0.70] (50 games),
+  6-14h −1.82 [−2.66, −1.09] (37), 14-30h −2.20 [−2.88, −1.54] (42). At 14-30h the
+  old line claimed +1.34% and the fresh one said −2.70%.
+- **What it does not show**: an edge. The best fresh pick per game is worth about
+  0% after the fee (−0.01, −0.09 and −0.50% in the three samples), and forced bets on
+  fresh odds still lose 0.6% to Polymarket's close.
+
+**obs_version 2**: a forced bet uses an Odds API line at most 25 minutes old, else
+DraftKings' current line from ESPN's scoreboard (free), else Polymarket's mid. An
+edge bet still needs a fresh Odds API line. Reading the sharp close no longer
+spends the credit reserve. Every game is still bet. `--report` splits by version.
+
+**Resting a bid instead of taking, screened on the same table**: 661 tokens on the
+exact Pinnacle lines, 156 games, a bid joined at the first snapshot and called filled
+when a later ask reached it. The 213 filled ended −1.22% [−1.51, −0.94] against the
+last mid and −1.45% [−1.90, −0.98] against the last sharp line; the 448 not filled
+ended +2.41%. So the +0.60% measured at the bid does not survive being filled when
+the bid is left alone for hours. Snapshots are sparse and fills at the bid without
+the ask reaching it are missed, so this is a harsh reading. Next test: a bid
+repriced on every new line, on a tape that records trades.
+
 ### A result before the venue says so (2026-09-20)
 
 The record read OPEN for hours on games everyone had watched finish. Not a bug
@@ -2652,6 +2856,137 @@ python -m pytest tests/test_nba_agent.py -q
 - ⚠️ `nba_scanner.py` (Strategy 5, NBA Elo) is a different, older agent and is
   not scheduled on the server.
 
+### DraftKings via ESPN when the Odds API has nothing — obs_version 2 (2026-10-26)
+
+All 43 v1 bets (10-20 → 10-25) were FORCED at `pm_mid`: the shared Odds API
+key was down to **2 of 500 credits**, so no NBA snapshot ever existed and
+"the best EV on the board" was picked by the fee formula alone, i.e. heavy
+favourites near 0.95.
+
+🔑 **ESPN's NBA scoreboard carries DraftKings' moneyline, spread and total,
+with prices, for every game, in the one request the season gate already
+makes** (`competitions[].odds[]`, provider DraftKings; `close` is the CURRENT
+line until tip-off, total lines spelled `o226.5` / `u226.5`). Free, no key,
+no credit. `_dk_markets` turns it into the Odds API's shape under bookmaker
+`draftkings_espn`, so `sharp_for` and `nba_model` read it unchanged.
+
+- **Precedence** (`pick_sharp`): a fresh Odds API line (Pinnacle / consensus)
+  → DraftKings via ESPN (read this cycle, so always fresh) → a stale Odds API
+  line (forced only) → `pm_mid`. Closes follow the same order.
+- **Sources `dk_exact` / `dk_model`**, never `sharp_*`. **EDGE needs 3% / 5%**
+  against 1.5% / 3% on Pinnacle: a retail book's de-vigged price is a weaker
+  estimate of fair. Haircuts unchanged.
+- `obs_version 2` on every trade and candidate row; `--report` splits by
+  version. **Never pool v1 (`pm_mid`) with v2.**
+- The scoreboard is now asked for every listed game, bet or not, because a
+  close read needs the line too. Still free.
+- First dry run (2026-10-26, 9 games): 9/9 lines, best token per game −1.9% to
+  +2.4% EV against DraftKings, 0 EDGE.
+- ⚠️ DraftKings is not the benchmark this agent was built on. A paid Odds API
+  plan (Pinnacle) is still the real fix; this keeps the agent from betting
+  blind meanwhile. The maker arm still only reads the Odds API cache.
+
+### NBA maker bids — the same games, at the bid (paper, 2026-10-25)
+
+By the operator's decision, after measuring the FORCED arm. Its first 36 bets
+(10-20 → 10-25) were all `pm_mid` FORCED buys 36 min before tip-off, because
+the shared Odds API key never gave the NBA a snapshot: **−4.2% at the ask**.
+The same tokens at the bid, no fee: **−1.9%**. But only **8 of 36** bids
+placed 36 min out ever traded at the bid and **2** traded through it: FORCED
+picks deep alternate spreads (fee 5%·(1−p) is smallest at 0.85-0.94), and 23
+of those 36 tokens had no trade at all before tip-off. PM's NBA price moved
+like a martingale from T-12h on those tokens (+0.49 / +0.16 / −0.01pp at
+T-12/6/3h), and the NBA had no liquidity rewards (one moneyline at
+$0.001/day on 10-25).
+
+Strategy **"NBA Every Game — maker bids"**, hypothesis `H-NBA-MAKER`, table
+`nba_maker_orders` (db/080, applied 2026-10-25). `agent/nba_maker.py`, run by
+`nba_agent.py` itself — `--once` (inside `run_once`, after the ESPN preseason
+gate, on the same games), `--settle` and `--report` — so no new cron line and
+no Odds API credit. A failure in it is logged and the taker arm carries on.
+
+- **What:** the full-game moneyline and the **main spread** (the spread whose
+  mid sits nearest 0.50, inside 0.40-0.60; a tie goes to the deeper market),
+  **both sides of each**: no sharp line is needed to pick a side, and a pair
+  measures fills and adverse selection per side with no model in the way.
+- **When:** the first cycle a game is inside 24h with both sides passing the
+  gates (spread ≤ 3¢, $2,000 Gamma liquidity, bid 0.05-0.95); never inside
+  15 min. One posting per (game, market), both sides or neither.
+- **Price, fixed:** one tick above the best bid when the spread is ≥ 3 ticks,
+  else at the best bid. At two ticks the improved pair would meet at the same
+  Yes-equivalent price, which is a self-cross, not two bids.
+- **Fill:** only a trade **strictly below** the bid, from Data API `/trades`
+  (`takerOnly`, paged backwards by `start`/`end` from the order's
+  `trades_checked_until`, so nothing is read twice and the 500 cap never
+  hides a print). A trade on the other token at q is this token at 1 − q. A
+  print AT the bid is `touched_at` only (queue). A fill writes a 1u paper
+  trade at the bid, no fee, `confidence = 'maker'`, `self_settling`.
+- **Close and payout for every order:** `close_price` is CLOB
+  `prices-history` at the last point ≤ tip-off, read after tip-off, so it
+  does not depend on the agent's cadence (it appears to run at :24/:54). The
+  payout is the CLOB winner flag. Filled vs expired on `close − bid` and
+  `payout − bid` is the adverse-selection measurement (db/073's design).
+- When nba_agent already holds a sharp snapshot, the token's fair value is
+  stored beside the bid (`fair`, `fair_source`) for later analysis only. It
+  never chooses or prices a bid.
+- Verified end to end on 2026-10-25 on a real finished game (76ers ML, pt#6734's
+  token) inside a rolled-back transaction: filled at 23:26Z on a 0.83 print
+  against a 0.84 bid, close 0.835, won; a 0.10 bid on the other side expired
+  with its close (0.165) and payout (0). First dry run: 7 games, 28 bids.
+
+```bash
+cd agent && source ../ingest/.venv/bin/activate
+python nba_agent.py --once --dry-run   # also logs the bids the maker arm would post
+python nba_agent.py --report           # taker arms, then the maker table
+python -m pytest tests/test_nba_maker.py -q
+```
+
+⚠️ **Fixed bids are adverse by construction**: a bid rested from 24h out fills
+when the price falls through it. That is the thing being measured, not a
+defect; requoting to the live best bid is a v2 with its own `obs_version`.
+⚠️ Read `close − bid` on filled rows first (tens to hundreds of fills), yield
+much later; never pool with the EDGE / FORCED arms.
+
+### H-NBA-CONFIRM: is the edge still there 30 minutes later? (shadow, written 2026-12-30)
+
+**Why.** Read-only review of #28 on 2026-12-29, games 10-29 → 12-28: 359 bets,
++7.50u net of the fee (+2.1% ±11.6), and the price it bought closed worse than it
+paid: net CLV **−3.3% ±1.1**, −3.6% ±1.4 on the 210 under the v4 rules. On the 198
+bets with DraftKings at both ends, DraftKings gave back **79%** of its gap to
+Polymarket by tip-off and Polymarket closed 10%. Part of that is selection (we bet
+when DraftKings is furthest out). The claimed EV says nothing about CLV (r = 0.00 ±0.10).
+
+**What the recorded boards say about waiting.** The agent stops pricing a game once
+it bets, so its own bets cannot be replayed. Its weak signals can: first `dk_exact`
+token of a game at EV 1-3%, not bought, followed on 133 games. After 30 minutes the
+gap was 2.7 → **1.6pp** (DraftKings −0.86, Polymarket +0.25) and **40%** still passed;
+at 60 minutes 1.2pp and 27%; at 120, 0.75pp and 14%. ⚠️ Weaker signals than the ones
+the agent bets, and a game leaves the sample when the agent bets it.
+
+**The arm.** `agent/nba_confirm_shadow.py`, db/094, `np-nba-confirm.timer` (40 s after
+the agent). The signal is the bet the agent placed. Between 30 and 60 minutes later the
+same token is priced by the agent's own functions and gates at its CLOB ask:
+`confirmed` (the shadow buys at that ask) or `gone` (no bet; a later edge on the game
+starts a new wait). `missed` and `too_late` are counted, never judged.
+
+- 🔑 **It cannot reach the agent.** Own process, lock and timer; `nba_agent.py` is
+  imported and not modified; it writes `nba_confirm_signals` and `nba_confirm_readings`
+  and nothing else; it never spends an Odds API credit. Tests hold each of these, and
+  one runs `nba_agent.run_once` and the shadow on 150 boards and asks for the same bet.
+- **Verdict, fixed before the first row:** mean net CLV on the first 100 shadow bets
+  with a close, then on the first 200. Interval above 0 passes, below 0 fails.
+- **Readings** every 5 minutes from the bet to tip-off, so other waits (10, 15, 60,
+  120 min) and a bid posted at confirmation are read off the same rows. Exploratory.
+
+```bash
+python nba_confirm_shadow.py --once --dry-run   # real prices, nothing written
+python nba_confirm_shadow.py --report
+python -m pytest tests/test_nba_confirm_shadow.py -q
+```
+
+To switch it on: apply db/094, merge into the deploy branch, pull on the server,
+dry-run there, then `systemctl enable --now np-nba-confirm.timer`.
+
 ## Close Forecast — maker bids on where the price will close (paper, 2026-10-10)
 
 By the operator's direction: the skill this project is after is **knowing
@@ -2717,6 +3052,39 @@ the first round after a break; it looked like a Football-Data outage and was
 not one.
 ⚠️ `mres` uses Betfair's close after 2026-01-15 (Pinnacle gone from
 Football-Data); the coefficients are from the Pinnacle years.
+
+### obs_version 2: the forecast is fitted on the move (2026-12-27)
+
+**v1's record, 157 bids over 11 weeks.** 109 filled: close − bid **+0.36pp**,
+P&L −1.9u, which says nothing yet. 48 never filled: close − bid +3.14pp, their mid
+moved +2.68pp. Over all bids the mid moved about +0.8pp our way. The forecast points
+the right way; the fills are the bids where it did not.
+
+**What was wrong.** v1 is a logistic on the match RESULT, and its distance from
+the price was read as a forecast of the close. v2 regresses the move itself,
+logit(close) − logit(pre-close), on the same inputs. Fitted on Pinnacle < 2024,
+scored on Polymarket's T−24h mid → close, at the same number of bets:
+
+| | v1 (result, gap ≥ 2pp) | v2 (move, same n) |
+|---|---|---|
+| all, n=387 | +0.56pp [+0.25,+0.84] | **+1.13pp [+0.82,+1.43]** |
+| season 2025, n=279 | +0.65 | +1.10 |
+| season 2026, n=103 | +0.29 [−0.35,+0.95] | +1.08 [+0.39,+1.78] |
+
+Paired difference +0.57pp CI[+0.17,+0.95]. `close_model_move.json`, gap ≥ 1pp
+(n=351 on the same history, +1.16pp). v1's file stays: `pm_prematch_flow.py` reads it.
+
+⚠️ **Not shown: that v2's FILLS pay.** Rescoring v1's own 157 bids does not separate
+the two (v2 ≥ 1pp: 24 fills, +0.69pp ±1.11; below: 85 fills, +0.28 ±0.60), and those
+bids were chosen by v1. In a coarse replay on the 24h/6h/1h/close mids, filled bids
+close below the bid under both models (v1 −1.11pp, v2 −0.82pp). That replay counts
+the close itself as a chance to fill, so it is harsher than the live record. v2's own
+filled rows decide.
+
+**Tried and left out**, same replay, v2's picks: bidding 1-3pp deeper, re-quoting
+at 6h, and entering only at 6h lose the same or more per fill. Cancelling after a
+drop has no support either: picks that had fallen ≥ 1pp by 6h then rose +0.68pp
+±0.57 to the close.
 
 ## Strategy factory — thousands of specs, out of sample, paper bots (2026-09-13)
 
@@ -3506,3 +3874,161 @@ off an arm ("phase:live" / "phase:pre"), not only a sport. Priors still apply: f
 pre-match PM shortening lost in football (H-STEAM-FOLLOW), and 24-48 h flow was a martingale
 (H-PM-FLOW); informed WALLETS did beat the close, which is the next arm worth building
 (smart_money: wallets whose own settled record on the tape beats their prices).
+
+## Low Pressure HT Under 0.5: what v1 did, and v2 (2026-11-10)
+
+**v1 (db/076) after four weeks, paper:** 330 settled, 44.2% won at a mean price of
+48.6%, **-34.7u, -10.5% net**. It enters at a pressure between 5.9 and 13.6 (median
+10.1; 5.9 is the floor, a match with one shot). Three things it does that the
+operator's idea does not:
+
+- It never looks at whether the match was expected to have goals.
+- It does not wait: 126 of 330 entries were made on the fixture's first pressure
+  reading, 117 at minute 15 exactly.
+- "Quiet" is the last fifteen minutes only: 81 entries came in matches that had read
+  19 or more earlier, 29 with 9 or more shots (-28%).
+
+**The Over 2.5 on the row is not a pre-match price.** `pre_is_prematch` was true on 3
+of 1,658 fixtures since 2026-10-12: `pre_over25` is the first Over 2.5 price seen, in
+play, around 15' at 0-0. ⚠️ Getting the real pre-match price onto these rows is open.
+
+**Over 2.5 bands on v1's rule do not hold.** Same rule replayed on obs_version 6-7
+rows, first qualifying row per fixture, price as 1 - (Over bid) (it reproduces v1's
+own period: 333 fixtures, -11.2%, against -10.5% booked):
+
+| Over 2.5 first seen | before 2026-10-12 | after |
+|---|---|---|
+| >= 0.60 | +11.9% (46) | -37.3% (66) |
+| 0.52-0.60 | +17.7% (67) | +5.3% (78) |
+| 0.45-0.52 | -13.0% (86) | +6.0% (88) |
+| < 0.45 | +4.3% (89) | -22.0% (101) |
+| all | +3.5% (288) | -11.2% (333) |
+
+The bands change sign between the two months. A band filter would be fitted to noise.
+
+**What held in both months: staying quiet.** Six polls in a row below the ceiling and
+no reading at 19 or more since 15' (mean entry minute 24):
+
+| | before 2026-10-12 | after | both |
+|---|---|---|---|
+| all | +8.2% (126) | +0.8% (130) | +4.4% (256, se 6.0) |
+| Over 2.5 >= 0.52 | +16.5% (50, se 14.4) | +6.6% (46, se 16.6) | about +12% (96) |
+| Over 2.5 < 0.52 | +2.6% (76) | -2.4% (84) | about 0% (160) |
+
+The goal games that stay quiet are where the Under is still cheap (mean price 46-51%,
+against 56-57%). The streak of 6 and the 0.52 cut were chosen looking at these rows,
+one variant tested: in-sample, and nowhere near 200 bets.
+
+**v2 (db/091, `ht_under_v2_agent.py`, H-HT-UNDER-QUIET-V2):** v1's gate on the poll,
+plus six quiet polls in a row, never at 19, Over 2.5 first seen >= 0.52. Frozen
+2026-11-10. v1 keeps running unchanged as the comparison. About 1.6 entries a day, so
+200 settled is roughly four months away; until then it is a record.
+
+⚠️ `ht_goals` is not an outcome for these rows: after 2026-10-12 it is filled on 306 of
+1,662 fixtures and every one of them reads 0. `goal_before_ht` agrees with the booked
+result on all 330 v1 trades; use that.
+
+## H-EXACT-SCORE and the Prediction Agent (#48, 2026-12-09)
+
+**The brief.** On 2026-12-08 Grok answered "who wins and who scores?" with Barcelona
+2-1 City and the three scorers, and was right (4.8M views). The operator asked for an
+agent that predicts results the way Grok did and bets on them, named Prediction Agent,
+built to make money, that reviews and improves its predictions every week, on the
+operator's My agents.
+
+**How it predicts** (`agent/prediction.py`). No LLM: ten minutes before kick-off it fits
+a Dixon-Coles score model to the game's own Polymarket 1X2 and O/U 2.5 mids (the
+H-TAIL-CONSISTENCY model) and reads every score's probability off it. Its call is the
+most likely result and the most likely score. **How it would bet**: an exact-score cell
+whose CLOB ask plus the 5% fee is below the model (`Yes`), or whose `No` (1 − the Yes
+bid) is.
+
+**The test** (`agent/prediction_backtest.py`, pre-registered in its docstring before
+any outcome was read). The soccer live recorder's real CLOB books at 2-10.5 min before
+kick-off, 2026-09-13 → 12-08: 9,534 games with exact-score books, 8,700 fitted (522 no
+1X2 book, 288 no O/U 2.5, 24 a bad fit). Discovery before 11-01, test after.
+
+| arm (test half) | bets | yield | 90% CI |
+|---|---|---|---|
+| YES10: Yes where model/cost ≥ +10%, ≤ 2 a game | 228 | −7.4% | [−51, +42] |
+| NO2: No where model/cost ≥ +2%, ≤ 2 a game | 5 | −6.6% | [−45, +25] |
+| HEAD, the Grok way: Yes on the most likely score, every game | 3,260 | **−8.3%** | **[−15.1, −0.8]** |
+
+Discovery: YES10 −19.1% on 345, NO2 +4.0% on 8, HEAD −4.8% on 4,417. The predicted
+score happened in 14.5% of 7,581 games (the model said 12.3%); its cells cost ~13% plus
+the fee, so backing the prediction pays the toll, as Grok's followers would.
+
+What the test says about the method: the model predicts the exact score **better than
+the exact-score books' own mids** (test log loss 0.1721 vs 0.1761 a cell, spread ≤ 0.10),
+but the gap is smaller than half the spread plus the fee, so a taker at T−10 does not
+collect it. Where the model and the book disagree, results land between them (model
+says cheaper than the ask by 20%+: won 240, model 188.5, ask 276.6). POST-HOC, no claim:
+a model+book blend fitted on discovery weighs them ~0.53/0.52 and does not beat the
+model alone on test (0.1723); a calibration of the model alone gains +0.0007 a game on
+test, interval [−0.0003, +0.0017], short of the review's bar.
+
+**What runs** (server, from 2026-12-09): `np-prediction-agent.timer` every minute
+predicts every football game with exact-score books and prices every arm on it; all
+seven arms (yes_value, no_value, headline and four threshold variants) start in
+**shadow**, the pre-registered consequence of a test yield below zero: measured and
+settled, never booked. `np-prediction-review.timer`, Mondays 06:30 UTC
+(`prediction_review.py`): scores the week's predictions against the result and the
+exact-score books; adds a calibration as a new model version only when it beats the
+active one on the last 7 days, which it never saw (90% interval above zero, 300+ games
+to fit, 100+ to test); books a shadow arm at 100+ bets with an interval above zero;
+stops an active one at 50+ with an interval below zero; promotes a variant on a
+1.645-SE daily margin; 13-day cooldown. Tables: db/092 (`prediction_models`,
+`prediction_arms`, `prediction_games`, `prediction_positions`, `prediction_reviews`),
+strategy #48, hypothesis #73.
+
+**Next test** (the gap is there, the toll eats it): the model as a MAKER's fair on
+exact scores, resting `No` bids above the bid and `Yes` offers below the ask where the
+model disagrees, filled only when the trade tape shows a taker crossing them
+(`pm_trades.py`), with the adverse-selection read of finding_toll_and_tail_maker.
+
+### H-ALL-MARKETS: predicting from form, betting whichever market pays (#75, 2026-12-09)
+
+**The operator's correction.** Grok did not only call a score: it read the teams (the
+form of Flick's side, Lamine and Pedri out, the Camp Nou). And once a game is predicted
+any market can be bet, whichever pays most against the predicted probability: the
+result, a goal line, both teams to score, a team's goals, a handicap, the exact score.
+
+**What was built.** `prediction.price_all` prices both outcomes of every market of a
+game from one score distribution (half lines only: a whole line can push). Three ways to
+get the distribution: **prices** (the fit above), **form** (`agent/prediction_form.py`:
+Dixon-Coles on the league's results in `matches`, half-life 90 days, 2 years, both teams
+with 8+ league games in the year; live, the home side is ESPN's, never Polymarket's title
+order, and a league's fit is cached for the day), and **blend** (geometric mean of the
+two's expected goals). Arm `best` (and `best_form`, `best_blend`): per game, the one
+outcome with the highest expected return after the fee, if 3%+.
+
+**The test** (`prediction_backtest.py allmarkets`, pre-registered in its docstring): the
+same books, split and gate. 1,731 of the 8,700 fitted games could be read by the form
+model (a game matched to its result row by fixture_match; most PM games are cups,
+European ties and leagues we hold no results for).
+
+| arm, games form reads | discovery | test half | 90% CI (test) |
+|---|---|---|---|
+| BEST3 prices | −24.8% on 576 | −9.1% on 514 | [−36, +21] |
+| BEST3 form | −38.3% on 933 | −24.7% on 782 | [−48, +0.2] |
+| BEST3 blend | −42.5% on 916 | **−22.1% on 773** | **[−42, −1]** |
+
+Log loss of each market's first outcome, test half (lower is better): result — book
+0.5705, prices 0.5705, blend 0.5749, form 0.5880; goals — 0.3405, 0.3406, 0.3454, 0.3590;
+both score — 0.6807, 0.6810, 0.6847, 0.6999. **Form predicts every market worse than the
+market's own price**; mixing it in makes the prices worse. The best-paying outcome is
+nearly always a longshot where the fit's shape disagrees with the book (Under 0.5, 0-0,
+−3.5 handicaps): every-game prices BEST3 −19.7% on 1,684 [−34, −4]. Secondary, no claim:
+form on the result alone −7.7% on 677 (the toll), on both-score −0.7% on 583; prices on
+handicaps +39.9% on 199 test after −1.9% on 224 discovery (longshots, noise).
+
+What it says about the method: what Dixon-Coles reads from results (goals for and
+against, home and away, recency) is already in Polymarket's price, and it has none of
+what Grok's call leaned on, the news (absences, line-ups, rotation before a European
+night). A model of form alone is the public's information. **Next:** a news source — the
+line-ups an hour before kick-off (ESPN's game summary lists them once announced; to be checked) against the price move they cause,
+which H-BOOK-JUMP says Polymarket's book takes ~105 s to absorb from its own feed.
+
+**What runs.** All 12 arms in shadow (db/093 widens `prediction_positions.kind`). The
+weekly review also scores the three predictions against each other on the score that
+happened, on the games form can read, and says which saw the games better.

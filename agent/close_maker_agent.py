@@ -21,7 +21,8 @@ Each cycle (every 5 minutes):
      print exactly at it depends on queue position and is only recorded
      (`touched_at`). A fill writes a 1u paper trade at the bid, no fee.
   5. Inside 15 minutes of kick-off every order of the fixture gets the venue's
-     close; resting bids expire at kick-off. Settlement from the CLOB winner
+     close; resting bids expire at kick-off, once the tape up to kick-off has
+     been read (data-api /v2/trades, pm_trades.py). Settlement from the CLOB winner
      flag, for filled and unfilled rows alike.
 
 Why a maker. As a taker the entry (half-spread + fee, ~1.6pp) costs more than
@@ -33,6 +34,14 @@ rows stay in close_maker_orders with their close and payout, so the
 filled-vs-unfilled gap measures that directly (finding-maker-adverse-selection
 found -7pp pre-match on a model that did not update; this is a different
 signal, and the reason to measure rather than assume).
+
+obs_version 2 (2026-12-27): the forecast is close_model's MOVE fit (v2), and the
+gap that posts a bid is 1pp instead of 2. v1 was fitted on match results; at the
+same number of bets on Polymarket's history the move fit picks sides that moved
++1.13pp to the close against +0.56pp. The two thresholds post about as often.
+v1's record: 109 fills, close - bid +0.36pp, while the 48 that never filled
+moved +2.7pp. The forecast was right and the fills were the wrong ones, so
+whether v2 pays is still decided by its own filled rows.
 
 Verdict gate: CLV first (close mid − bid on filled rows, tens to hundreds of
 fills), then results (thousands). Never pool obs_versions.
@@ -65,6 +74,7 @@ load_dotenv(os.path.join(HERE, "../ingest/.env"))
 
 import close_model as cm                                           # noqa: E402
 import db_txn                                                      # noqa: E402
+import pm_trades                                                   # noqa: E402
 from espn_stats import EspnFixture                                 # noqa: E402
 from fixture_match import MIN_SIDE_SCORE, team_score               # noqa: E402
 from lab_strategy_runner import (_leg_for, competition_code,      # noqa: E402
@@ -76,16 +86,16 @@ log = logging.getLogger("close_maker")
 DATABASE_URL = os.getenv("DATABASE_URL")
 GAMMA = "https://gamma-api.polymarket.com"
 CLOB = "https://clob.polymarket.com"
-DATA_API = "https://data-api.polymarket.com"
 ESPN = "https://site.api.espn.com/apis/site/v2/sports/soccer"
 
 STRATEGY_NAME = "Close Forecast — maker bids"
 OWNER_FROM = "NFL Every Game"      # the new strategy is owned by whoever owns this one
 HYPOTHESIS_PREFIX = "H-STATS-CLOSE"
-OBS_VERSION = 1
+OBS_VERSION = 2           # what each version ran: the module docstring
+MODEL_NAME = "close_model v2 (move)"
 
 WINDOW_MIN_H, WINDOW_MAX_H = 3.0, 30.0
-GAP_MIN = 0.02            # model − normalised mid; the tested threshold
+GAP_MIN = 0.01            # expected close − normalised mid; ~ as many bets as v1's 2pp
 TICK = 0.01
 MAX_SPREAD = 0.04         # on the side we bid; wider and the mid is not a price
 MAX_LEG_SPREAD = 0.06     # on the other two legs, which only feed the normalisation
@@ -186,7 +196,7 @@ def fill_from(book: dict | None, trades: list[dict], yes_token: str, price: floa
         px = _f(t.get("price"))
         if ts is None or px is None or ts <= since_ts:
             continue
-        yes_px = px if str(t.get("asset")) == yes_token else 1.0 - px
+        yes_px = px if str(t.get("token_id")) == yes_token else 1.0 - px
         if yes_px < price - 1e-9:
             fill_t = ts if fill_t is None else min(fill_t, ts)
         elif abs(yes_px - price) < 1e-9:
@@ -242,16 +252,14 @@ def fetch_books(tokens: list[str]) -> dict[str, dict | None]:
     return out
 
 
-def fetch_trades(condition_id: str) -> list[dict]:
-    try:
-        r = requests.get(f"{DATA_API}/trades", params={"market": condition_id, "limit": 500,
-                                                         "takerOnly": "true"}, timeout=15)
-        r.raise_for_status()
-        d = r.json()
-        return d if isinstance(d, list) else []
-    except Exception as exc:                                         # noqa: BLE001
-        log.warning(f"trades {condition_id[:10]}: {exc}")
-        return []
+def fetch_trades(condition_id: str, since: float, until: float) -> list[dict] | None:
+    """Taker fills on the market in [since, until], from data-api /v2/trades
+    (pm_trades: v1 has answered 410 since 2026-11-02). None when the read
+    failed, which must decide nothing: not a fill, and not an expiry."""
+    got = pm_trades.trades(condition_id, start=int(since), end=int(until), timeout=15)
+    if got is None:
+        log.warning(f"trades {condition_id[:10]}: no answer from data-api v2")
+    return got
 
 
 def espn_fixtures(code: str, days: list[str]) -> list[tuple[EspnFixture, datetime]]:
@@ -345,11 +353,27 @@ def _conn():
     return db_txn.connect(DATABASE_URL)
 
 
+def _rules_now() -> dict:
+    return {"venue": "polymarket", "sport": "soccer", "phase": "paper-only", "execution": "maker",
+            "self_settling": True, "obs_version": OBS_VERSION, "model": MODEL_NAME,
+            "window_h": [WINDOW_MIN_H, WINDOW_MAX_H], "gap_min": GAP_MIN, "max_spread": MAX_SPREAD,
+            "min_depth_usd": MIN_DEPTH_USD, "stake_u": STAKE_U, "leagues": sorted(cm.STATS_LEAGUES)}
+
+
+THEORY = (f"Forecast where each 1X2 price will close from team statistics plus the price "
+          f"itself, and post a bid on Polymarket where the price sits at least {GAP_MIN * 100:.0f}pp below "
+          f"that forecast a day before kick-off.")
+
+
 def ensure_strategy(conn) -> int:
     with conn.cursor() as cur:
         cur.execute("SELECT id FROM strategies WHERE name = %s", (STRATEGY_NAME,))
         row = cur.fetchone()
         if row:
+            # the rules say what runs now; the version a bid was posted under is on the bid
+            cur.execute("""UPDATE strategies SET rules = rules || %s::jsonb, theory = %s
+                            WHERE id = %s AND (rules->>'obs_version') IS DISTINCT FROM %s""",
+                        (json.dumps(_rules_now()), THEORY, row[0], str(OBS_VERSION)))
             return row[0]
         cur.execute("SELECT id FROM research_hypotheses WHERE title LIKE %s ORDER BY id LIMIT 1",
                     (HYPOTHESIS_PREFIX + "%",))
@@ -359,15 +383,7 @@ def ensure_strategy(conn) -> int:
             VALUES (%s, %s, %s::jsonb, 'agent', 'running', %s,
                     (SELECT owner_id FROM strategies WHERE name = %s))
             RETURNING id""", (
-            hyp[0] if hyp else None, STRATEGY_NAME, json.dumps({
-                "venue": "polymarket", "sport": "soccer", "phase": "paper-only", "execution": "maker",
-                "self_settling": True, "obs_version": OBS_VERSION, "model": "close_model v1",
-                "window_h": [WINDOW_MIN_H, WINDOW_MAX_H], "gap_min": GAP_MIN, "max_spread": MAX_SPREAD,
-                "min_depth_usd": MIN_DEPTH_USD, "stake_u": STAKE_U, "leagues": sorted(cm.STATS_LEAGUES),
-            }),
-            "Forecast where each 1X2 price will close from team statistics plus the price "
-            "itself, and post a bid on Polymarket where the price sits at least 2pp below "
-            "that forecast a day before kick-off.", OWNER_FROM))
+            hyp[0] if hyp else None, STRATEGY_NAME, json.dumps(_rules_now()), THEORY, OWNER_FROM))
         sid = cur.fetchone()[0]
     log.info(f"created strategy '{STRATEGY_NAME}' id={sid}")
     return sid
@@ -380,10 +396,16 @@ def posted_events(conn, sid: int) -> set[str]:
 
 
 def open_orders(conn, sid: int) -> list[dict]:
+    """Orders still to manage: every resting bid, however long ago its kick-off
+    (it stays resting until the tape up to kick-off has been read, so a bid whose
+    last cycles never ran is decided late rather than left resting for ever, as
+    #53 and #54 were after the 2026-10-30 database stalls), and for 30 minutes
+    after kick-off any order still without its close."""
     with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
         cur.execute("""SELECT * FROM close_maker_orders
-                        WHERE strategy_id = %s AND kickoff > now() - interval '30 minutes'
-                          AND (status = 'resting' OR close_mid IS NULL)""", (sid,))
+                        WHERE strategy_id = %s
+                          AND (status = 'resting'
+                               OR (kickoff > now() - interval '30 minutes' AND close_mid IS NULL))""", (sid,))
         return [dict(r) for r in cur.fetchall()]
 
 
@@ -392,9 +414,11 @@ def write_trade(conn, sid: int, o: dict, filled_at: datetime) -> int:
     mins = (o["kickoff"] - filled_at).total_seconds() / 60
     meta = {"event_slug": o["event_slug"], "home": o["home_name"], "away": o["away_name"],
             "token_id": o["token_id"], "side": o["side"], "league": o["league"], "sport": "soccer"}
-    src = {"kind": "maker", "model": "close_model v1", "model_q": round(q, 5),
+    # a bid posted before a version change fills under the version that posted it
+    ver = int(o["obs_version"])
+    src = {"kind": "maker", "model": MODEL_NAME if ver == OBS_VERSION else f"close_model v{ver}", "model_q": round(q, 5),
            "gap_pp": round(float(o["gap"]) * 100, 2), "fill_rule": o["fill_rule"],
-           "minutes_to_ko": round(mins, 1), "obs_version": OBS_VERSION, "order_id": o["id"]}
+           "minutes_to_ko": round(mins, 1), "obs_version": ver, "order_id": o["id"]}
     reasoning = (
         f"MAKER BID — {o['title']}, kick-off {o['kickoff']:%Y-%m-%d %H:%M}Z. {o['team_name']} to win: "
         f"model {q:.3f} ({1 / q:.2f}) against the venue's mid {float(o['p_' + o['side']]):.3f}, "
@@ -531,7 +555,7 @@ def price_fixture(f: Fixture, books: dict[str, dict | None], spec: dict, states:
 def run_once(dry_run: bool = False) -> None:
     now = datetime.now(timezone.utc)
     conn = _conn()
-    spec = cm.load_model()
+    spec = cm.load_model(cm.MOVE_PATH)
     states = cm.load_states(conn)
     sid = None if dry_run else ensure_strategy(conn)
 
@@ -593,10 +617,17 @@ def manage_open(conn, sid: int, now: datetime) -> None:
     for o in orders:
         book = books.get(o["token_id"])
         mins = (o["kickoff"] - now).total_seconds() / 60
-        if o["status"] == "resting" and mins > 0:
-            trades = fetch_trades(o["condition_id"])
-            rule, t, touched = fill_from(book, trades, o["token_id"], float(o["bid_price"]),
-                                         o["created_at"].timestamp())
+        unread = False
+        if o["status"] == "resting":
+            # Before kick-off the book can fill it too; after, only the prints up
+            # to kick-off count, and a failed read leaves the order resting for
+            # the next cycle instead of expiring it unchecked.
+            trades = fetch_trades(o["condition_id"], o["created_at"].timestamp(),
+                                  min(now, o["kickoff"]).timestamp())
+            unread = trades is None
+            rule, t, touched = (None, None, None) if unread else fill_from(
+                book if mins > 0 else None, trades, o["token_id"], float(o["bid_price"]),
+                o["created_at"].timestamp())
             if touched and not o.get("touched_at"):
                 with conn.cursor() as cur:
                     cur.execute("UPDATE close_maker_orders SET touched_at = to_timestamp(%s) WHERE id = %s",
@@ -606,6 +637,15 @@ def manage_open(conn, sid: int, now: datetime) -> None:
                 tid = write_trade(conn, sid, o, datetime.fromtimestamp(t, timezone.utc))
                 o["status"], o["paper_trade_id"] = "filled", tid
                 log.info(f"FILLED #{o['id']} {o['team_name']} @ {float(o['bid_price']):.3f} ({rule}) → pt#{tid}")
+                if o.get("close_mid") is not None:
+                    # filled from the tape after the close was taken: the trade gets it too
+                    with conn.cursor() as cur:
+                        cur.execute("""UPDATE paper_trades SET pm_closing_price = %s, pm_closing_bid = %s,
+                                              pm_closing_ask = %s, pm_closing_at = %s, clv = %s
+                                        WHERE id = %s""",
+                                    (round(float(o["close_mid"]), 4), o["close_bid"], o["close_ask"],
+                                     o["close_at"], round(float(o["close_mid"]) / float(o["bid_price"]) - 1, 5),
+                                     tid))
         if 0 < mins <= CLOSE_WINDOW_MIN and book is not None:
             with conn.cursor() as cur:
                 cur.execute("""UPDATE close_maker_orders SET close_bid = %s, close_ask = %s, close_mid = %s,
@@ -617,7 +657,7 @@ def manage_open(conn, sid: int, now: datetime) -> None:
                                     WHERE id = %s""",
                                 (round(book["mid"], 4), book["bid"], book["ask"],
                                  round(book["mid"] / float(o["bid_price"]) - 1, 5), o["paper_trade_id"]))
-        if mins <= 0 and o["status"] == "resting":
+        if mins <= 0 and o["status"] == "resting" and not unread:
             with conn.cursor() as cur:
                 cur.execute("""UPDATE close_maker_orders SET status = 'expired', status_at = now()
                                 WHERE id = %s AND status = 'resting'""", (o["id"],))
@@ -633,7 +673,8 @@ def settle() -> int:
                          FROM close_maker_orders o
                          JOIN strategies s ON s.id = o.strategy_id
                          LEFT JOIN paper_trades pt ON pt.id = o.paper_trade_id
-                        WHERE s.name = %s AND o.payout IS NULL
+                        WHERE s.name = %s
+                          AND (o.payout IS NULL OR (o.paper_trade_id IS NOT NULL AND pt.result IS NULL))
                           AND o.kickoff < now() - interval '3 hours'""", (STRATEGY_NAME,))
         pending = [dict(r) for r in cur.fetchall()]
     verdicts = {cid: clob_winner(cid) for cid in {p["condition_id"] for p in pending}}  # network, no txn
@@ -659,19 +700,22 @@ def settle() -> int:
 def report() -> None:
     conn = _conn()
     with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-        cur.execute("""SELECT o.status, count(*) AS n,
+        cur.execute("""SELECT o.obs_version, o.status, count(*) AS n,
                               avg(o.gap) * 100 AS gap_pp,
                               avg(o.close_mid - o.bid_price) * 100 AS close_minus_bid_pp,
+                              1.96 * stddev_samp(o.close_mid - o.bid_price) * 100
+                                   / nullif(sqrt(count(o.close_mid)), 0)::numeric AS close_minus_bid_ci,
                               avg(o.close_mid - (o.pm_bid + o.pm_ask) / 2) * 100 AS mid_move_pp,
                               count(o.payout) AS settled,
                               avg(o.payout - o.bid_price) * 100 AS result_minus_bid_pp
                          FROM close_maker_orders o JOIN strategies s ON s.id = o.strategy_id
-                        WHERE s.name = %s GROUP BY 1 ORDER BY 1""", (STRATEGY_NAME,))
+                        WHERE s.name = %s GROUP BY 1, 2 ORDER BY 1, 2""", (STRATEGY_NAME,))
         rows = cur.fetchall()
-    print(f"{STRATEGY_NAME} — orders by status (pp of price)")
+    print(f"{STRATEGY_NAME} — orders by version and status (pp of price)")
     for r in rows:
-        print(f"  {r['status']:9s} n={r['n']:4d}  gap {r['gap_pp'] or 0:+.2f}  close−bid "
-              f"{r['close_minus_bid_pp'] if r['close_minus_bid_pp'] is not None else float('nan'):+.2f}  "
+        print(f"  v{r['obs_version']} {r['status']:9s} n={r['n']:4d}  gap {r['gap_pp'] or 0:+.2f}  close−bid "
+              f"{r['close_minus_bid_pp'] if r['close_minus_bid_pp'] is not None else float('nan'):+.2f}"
+              f" ±{r['close_minus_bid_ci'] if r['close_minus_bid_ci'] is not None else float('nan'):.2f}  "
               f"mid move {r['mid_move_pp'] if r['mid_move_pp'] is not None else float('nan'):+.2f}  "
               f"settled {r['settled']}  result−bid "
               f"{r['result_minus_bid_pp'] if r['result_minus_bid_pp'] is not None else float('nan'):+.2f}")

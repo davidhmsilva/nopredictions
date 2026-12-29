@@ -1,0 +1,12 @@
+# nba_confirm_shadow.py --once (H-NBA-CONFIRM) — every 5 min, 40 s after nba-agent (:04), so a new bet is already written
+[Unit]
+Description=NOPREDICTIONS timer nba-confirm
+
+[Timer]
+OnCalendar=*:04/5:40
+Persistent=true
+AccuracySec=1s
+Unit=np-job@nba-confirm.service
+
+[Install]
+WantedBy=timers.target

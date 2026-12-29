@@ -23,6 +23,15 @@ Two kinds of bet, kept apart in every report:
              the price of "every game". It is expected to lose roughly the
              half-spread plus the fee; the report shows what it actually cost.
 
+obs_version 2 (2026-12-27): no bet is ever priced off an old line. When the Odds
+API key ran out of credits, v1 forced its bets on the last snapshot it had, up to
+ten days old: 35 of 225 bets. Taking the best EV against an old line picks the
+token whose price has moved furthest since, so the claimed edge was the staleness.
+Now a FORCED bet uses a fresh Odds API line, else DraftKings' current line off
+ESPN's scoreboard (free, `dk_exact` / `dk_model`), else Polymarket's own mid.
+An EDGE bet still needs a fresh Odds API line. The credit reserve is kept for
+forced bets; reading the sharp close no longer spends it.
+
 What the project already knows, and why the rules look like this:
   * PM's pre-match mid sits ON the de-vigged Pinnacle line in soccer
     (+0.10pp, finding_pm_mid_is_pinnacle). If NFL is the same, the typical token
@@ -55,6 +64,7 @@ import sys
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from statistics import median
+from zoneinfo import ZoneInfo
 
 import psycopg2
 import psycopg2.extras
@@ -67,6 +77,7 @@ sys.path.insert(0, HERE)
 
 import db_txn                    # noqa: E402
 import nfl_model as nm           # noqa: E402
+import pm_close                  # noqa: E402
 from edge_engine import FEE_RATE, taker_fee_pp   # noqa: E402
 
 log = logging.getLogger("nfl_agent")
@@ -78,7 +89,10 @@ CLOB = "https://clob.polymarket.com"
 ODDS_URL = "https://api.the-odds-api.com/v4/sports/americanfootball_nfl/odds"
 
 STRATEGY_NAME = "NFL Every Game"
-OBS_VERSION = 1
+OBS_VERSION = 2
+ET = ZoneInfo("America/New_York")
+DK_BOOK = "draftkings_espn"   # bookmaker key in the Odds-API-shaped cache built from ESPN
+DK_SHARP = "dk_espn"          # Sharp.book when the line came from it
 
 # ── the sharp feed ───────────────────────────────────────────────────────────
 # One request returns every NFL game. Cost = 3 markets × ceil(books / 10) = 3
@@ -87,7 +101,7 @@ OBS_VERSION = 1
 BOOKS = ["pinnacle", "betfair_ex_eu", "lowvig", "betonlineag", "draftkings",
          "fanduel", "betmgm", "williamhill_us", "bovada", "betrivers"]
 ODDS_CACHE = os.path.join(HERE, ".nfl_odds_cache.json")
-RESERVE_CREDITS = 60          # below this, fetch only to force a bet or read a close
+RESERVE_CREDITS = 60          # below this, fetch only to force a bet
 HORIZON_MIN = 24 * 60         # edge bets from 24h out
 FORCE_MIN = 40                # inside this, an unbet game gets its bet
 CLOSE_MIN = 12                # a close is read inside this, for games already bet
@@ -324,7 +338,7 @@ def fetch_odds() -> dict | None:
 
 @dataclass
 class Sharp:
-    book: str                  # 'pinnacle' | 'consensus(n)'
+    book: str                  # 'pinnacle' | 'consensus(n)' | 'dk_espn'
     anchor: nm.Anchor          # team A = Game.home
     ml: dict                   # team -> (prop, pow)
     spread: dict               # team -> (point, prop, pow)   pinnacle only
@@ -391,6 +405,13 @@ def sharp_for(game: Game, cache: dict) -> Sharp | None:
             a = _anchor_of(v, game.home)
             ok = a.mu is not None and abs(a.ml_resid_pp) <= MAX_ML_RESID_PP
             return Sharp("pinnacle", a, v["ml"], v["spread"], v["total"], ok, snap)
+    if DK_BOOK in books:          # the ESPN cache carries this book and nothing else
+        v = _book_view(books[DK_BOOK], game.home, game.away)
+        if not (v and v["ml"] and v["spread"]):
+            return None
+        a = _anchor_of(v, game.home)
+        ok = a.mu is not None and abs(a.ml_resid_pp) <= MAX_ML_RESID_PP
+        return Sharp(DK_SHARP, a, v["ml"], v["spread"], v["total"], ok, snap)
     views = [v for k, b in books.items() if k != "pinnacle"
              for v in [_book_view(b, game.home, game.away)] if v and v["ml"] and v["spread"]]
     if len(views) < 2:
@@ -404,6 +425,77 @@ def sharp_for(game: Game, cache: dict) -> Sharp | None:
           for t in (game.home, game.away)}
     return Sharp(f"consensus({len(views)})", a, ml, {}, None,
                  abs(a.ml_resid_pp) <= MAX_ML_RESID_PP, snap)
+
+
+# ── DraftKings' line, free, off ESPN's scoreboard ────────────────────────────
+
+def american_to_decimal(v) -> float | None:
+    a = 100.0 if str(v).strip().upper() == "EVEN" else _f(str(v).replace("+", ""))
+    if a is None or -100 < a < 100:
+        return None
+    return 1 + a / 100 if a > 0 else 1 + 100 / -a
+
+
+def dk_markets(odds: list | None, home: str, away: str) -> list[dict] | None:
+    """ESPN's DraftKings block in The Odds API's market shape, so sharp_for reads
+    it unchanged. `close` is ESPN's name for the CURRENT line until kick-off.
+    Anything not DraftKings, or half a market, is left out."""
+    o = next((x for x in odds or [] if ((x or {}).get("provider") or {}).get("name") == "DraftKings"), None)
+    if not o:
+        return None
+
+    def cur(block: str, k: str) -> tuple[float | None, float | None]:
+        c = ((o.get(block) or {}).get(k) or {}).get("close") or {}
+        return american_to_decimal(c.get("odds")), _f(str(c.get("line") or "").lstrip("oOuU"))
+    out = []
+    (mh, _), (ma, _) = cur("moneyline", "home"), cur("moneyline", "away")
+    if mh and ma:
+        out.append({"key": "h2h", "outcomes": [{"name": home, "price": mh}, {"name": away, "price": ma}]})
+    (ph, lh), (pa, la) = cur("pointSpread", "home"), cur("pointSpread", "away")
+    if ph and pa and lh is not None and la is not None and abs(lh + la) < 1e-9:
+        out.append({"key": "spreads", "outcomes": [{"name": home, "price": ph, "point": lh},
+                                                   {"name": away, "price": pa, "point": la}]})
+    (po, lo), (pu, lu) = cur("total", "over"), cur("total", "under")
+    if po and pu and lo is not None and lo == lu:
+        out.append({"key": "totals", "outcomes": [{"name": "Over", "price": po, "point": lo},
+                                                  {"name": "Under", "price": pu, "point": lo}]})
+    return out or None
+
+
+def fetch_dk(games: list[Game], now: datetime) -> dict | None:
+    """DraftKings' current lines for these games as an Odds-API-shaped cache, or
+    None. ⚠️ DO NOT SET A USER-AGENT (see _espn_finals). One ET day at a time."""
+    data = []
+    for day in sorted({g.kickoff.astimezone(ET).strftime("%Y%m%d") for g in games}):
+        try:
+            r = requests.get(ESPN_NFL, params={"dates": day}, timeout=15)
+            r.raise_for_status()
+            events = r.json().get("events") or []
+        except Exception as exc:                        # noqa: BLE001
+            log.warning(f"espn {day}: {exc} — no DraftKings line from it")
+            continue
+        for ev in events:
+            for c in ev.get("competitions") or []:
+                side = {t.get("homeAway"): (t.get("team") or {}).get("displayName")
+                        for t in c.get("competitors") or []}
+                if not side.get("home") or not side.get("away"):
+                    continue
+                mk = dk_markets(c.get("odds"), side["home"], side["away"])
+                if mk:
+                    data.append({"home_team": side["home"], "away_team": side["away"],
+                                 "commence_time": ev.get("date"),
+                                 "bookmakers": [{"key": DK_BOOK, "markets": mk}]})
+    return {"fetched_at_dt": now, "data": data} if data else None
+
+
+def pick_line(odds_sh: Sharp | None, age: float | None, req: float,
+              dk_sh: Sharp | None) -> tuple[Sharp | None, bool]:
+    """(line, may it support an EDGE bet). A fresh Odds API line, else DraftKings'
+    current one, else nothing. An old line is never returned: the best EV against
+    it is only the token that has moved most since it was read."""
+    if odds_sh is not None and age is not None and age <= req + 5:
+        return odds_sh, True
+    return dk_sh, False
 
 
 # ── candidates ───────────────────────────────────────────────────────────────
@@ -421,7 +513,7 @@ class Cand:
     liquidity: float
     fair: float                # after haircut
     fair_raw: float
-    source: str                # sharp_exact | sharp_model | pm_mid
+    source: str                # sharp_exact | sharp_model | dk_exact | dk_model | pm_mid
     dist: float = 0.0
     ev: float = 0.0
     verified: bool = False
@@ -447,6 +539,8 @@ def candidates(game: Game, sh: Sharp | None) -> list[Cand]:
     the cheapest token to hold when a bet is forced."""
     out: list[Cand] = []
     a = sh.anchor if sh else None
+    # the source names the book: a DraftKings price never reads as a Pinnacle one
+    EX, MO = ("dk_exact", "dk_model") if sh and sh.book == DK_SHARP else ("sharp_exact", "sharp_model")
     for m in game.markets:
         fam = str(m.get("sportsMarketType") or "").lower()
         if fam not in FAMILIES or m.get("closed") or m.get("active") is False \
@@ -469,10 +563,10 @@ def candidates(game: Game, sh: Sharp | None) -> list[Cand]:
                 continue
             for t in (t0, t1):
                 if sh and sh.ml.get(t):
-                    priced.append((t, None, min(sh.ml[t]), "sharp_exact", 0.0))
+                    priced.append((t, None, min(sh.ml[t]), EX, 0.0))
                 elif sh and sh.model_ok:
                     mu = a.mu if t == game.home else -a.mu
-                    priced.append((t, None, nm.win_prob(mu, a.sigma), "sharp_model", 0.0))
+                    priced.append((t, None, nm.win_prob(mu, a.sigma), MO, 0.0))
                 else:
                     priced.append((t, None, None, "pm_mid", 0.0))
 
@@ -487,13 +581,13 @@ def candidates(game: Game, sh: Sharp | None) -> list[Cand]:
             y = game.other(x)
             pin = sh.spread if sh else {}
             if pin.get(x) and is_half(ln) and abs(pin[x][0] - ln) < 1e-9:
-                priced += [(x, ln, min(pin[x][1:]), "sharp_exact", 0.0),
-                           (y, -ln, min(pin[y][1:]), "sharp_exact", 0.0)]
+                priced += [(x, ln, min(pin[x][1:]), EX, 0.0),
+                           (y, -ln, min(pin[y][1:]), EX, 0.0)]
             elif sh and sh.model_ok:
                 mu_x = a.mu if x == game.home else -a.mu
                 fx = nm.cover_prob(mu_x, -ln, a.sigma)
                 d = abs(ln - pin[x][0]) if pin.get(x) else abs(-ln - mu_x)
-                priced += [(x, ln, fx, "sharp_model", d), (y, -ln, 1 - fx, "sharp_model", d)]
+                priced += [(x, ln, fx, MO, d), (y, -ln, 1 - fx, MO, d)]
             else:
                 priced += [(x, ln, None, "pm_mid", 0.0), (y, -ln, None, "pm_mid", 0.0)]
 
@@ -506,12 +600,12 @@ def candidates(game: Game, sh: Sharp | None) -> list[Cand]:
                 continue
             tot = sh.total if sh else None
             if tot and is_half(ln) and abs(tot[0] - ln) < 1e-9:
-                priced += [("Over", ln, min(tot[1]), "sharp_exact", 0.0),
-                           ("Under", ln, min(tot[2]), "sharp_exact", 0.0)]
+                priced += [("Over", ln, min(tot[1]), EX, 0.0),
+                           ("Under", ln, min(tot[2]), EX, 0.0)]
             elif sh and a.T is not None:
                 fo = nm.over_prob(a.T, ln)
                 d = abs(ln - tot[0]) if tot else abs(ln - a.T)
-                priced += [("Over", ln, fo, "sharp_model", d), ("Under", ln, 1 - fo, "sharp_model", d)]
+                priced += [("Over", ln, fo, MO, d), ("Under", ln, 1 - fo, MO, d)]
             else:
                 priced += [("Over", ln, None, "pm_mid", 0.0), ("Under", ln, None, "pm_mid", 0.0)]
 
@@ -520,10 +614,10 @@ def candidates(game: Game, sh: Sharp | None) -> list[Cand]:
                 continue
             if src == "pm_mid":
                 fair = 0.5 * (bid + ask)
-            if src == "sharp_model" and fam == "spreads" and dist > MAX_SPREAD_DIST:
+            if src == MO and fam == "spreads" and dist > MAX_SPREAD_DIST:
                 continue
             raw = fair
-            if src == "sharp_model":
+            if src == MO:
                 fair = raw - _haircut(fam, dist)
             c = Cand(fam, line, side, q, m.get("conditionId") or "", tok, bid, ask, liq,
                      fair, raw, src, dist)
@@ -550,11 +644,25 @@ def _conn():
     return db_txn.connect(DATABASE_URL)
 
 
+def _rules_now() -> dict:
+    return {"venue": "polymarket", "sport": "nfl", "phase": "paper-only",
+            "self_settling": True, "obs_version": OBS_VERSION,
+            "fair_value": "pinnacle de-vigged; nfl_model (key numbers) for alternates",
+            "fair_value_fallback": "forced bets only: draftkings via ESPN, else polymarket's mid; "
+                                   "never an old line",
+            "edge_min_exact_pct": EDGE_MIN_EXACT, "edge_min_model_pct": EDGE_MIN_MODEL,
+            "force_min": FORCE_MIN, "stake_u": STAKE_U}
+
+
 def ensure_strategy(conn) -> int:
     with conn.cursor() as cur:
         cur.execute("SELECT id FROM strategies WHERE name = %s", (STRATEGY_NAME,))
         row = cur.fetchone()
         if row:
+            # the rules say what runs now; each trade carries the version it was placed under
+            cur.execute("""UPDATE strategies SET rules = rules || %s::jsonb
+                            WHERE id = %s AND (rules->>'obs_version') IS DISTINCT FROM %s""",
+                        (json.dumps(_rules_now()), row[0], str(OBS_VERSION)))
             return row[0]
     with db_txn.atomic(conn):
         with conn.cursor() as cur:
@@ -574,13 +682,7 @@ def ensure_strategy(conn) -> int:
             cur.execute("""
                 INSERT INTO strategies (hypothesis_id, name, rules, source, run_status, theory)
                 VALUES (%s, %s, %s::jsonb, 'agent', 'running', %s) RETURNING id""", (
-                hyp, STRATEGY_NAME, json.dumps({
-                    "venue": "polymarket", "sport": "nfl", "phase": "paper-only",
-                    "self_settling": True, "obs_version": OBS_VERSION,
-                    "fair_value": "pinnacle de-vigged; nfl_model (key numbers) for alternates",
-                    "edge_min_exact_pct": EDGE_MIN_EXACT, "edge_min_model_pct": EDGE_MIN_MODEL,
-                    "force_min": FORCE_MIN, "stake_u": STAKE_U,
-                }), "Bet every NFL game on Polymarket, choosing the market with the best "
+                hyp, STRATEGY_NAME, json.dumps(_rules_now()), "Bet every NFL game on Polymarket, choosing the market with the best "
                     "price against the sharp line."))
             sid = cur.fetchone()[0]
     log.info(f"created strategy '{STRATEGY_NAME}' id={sid}")
@@ -680,20 +782,21 @@ def write_trade(conn, sid: int, game: Game, sh: Sharp | None, c: Cand, kind: str
 # ── the cycle ────────────────────────────────────────────────────────────────
 
 def _odds_needed(games: list[Game], bets: dict, cache: dict | None, now: datetime) -> str | None:
-    """Why a fresh snapshot is needed now, or None. The reason decides whether
-    the credit reserve may be spent."""
+    """Why a fresh snapshot is needed now, or None. The strongest reason on the
+    slate wins, because only 'force' may spend the credit reserve: a close due
+    in one game must not hide a bet due in another."""
     age = (now - cache["fetched_at_dt"]).total_seconds() / 60 if cache else 1e9
+    why = set()
     for g in games:
         mins = (g.kickoff - now).total_seconds() / 60
         if g.slug in bets:
-            b = bets[g.slug]
-            if b.get("closing_price") is None and 0 < mins <= CLOSE_MIN and age > 8:
-                return "close"
+            if bets[g.slug].get("closing_price") is None and 0 < mins <= CLOSE_MIN and age > 8:
+                why.add("close")
             continue
         req = required_age_min(mins)
         if req is not None and age > req:
-            return "force" if mins <= FORCE_MIN else "edge"
-    return None
+            why.add("force" if mins <= FORCE_MIN else "edge")
+    return next((w for w in ("force", "close", "edge") if w in why), None)
 
 
 def run_once(dry_run: bool = False, allow_fetch: bool = True) -> None:
@@ -712,8 +815,8 @@ def run_once(dry_run: bool = False, allow_fetch: bool = True) -> None:
     why = _odds_needed(games, bets, cache, now)
     if why and allow_fetch:
         low = cache and cache.get("remaining") is not None and cache["remaining"] < RESERVE_CREDITS
-        if low and why == "edge":
-            log.info(f"odds snapshot stale but {cache['remaining']} credits left — saving them for forced bets")
+        if low and why != "force":
+            log.info(f"odds snapshot stale ({why}) but {cache['remaining']} credits left — saving them for forced bets")
         else:
             cache = fetch_odds() or cache
     age = (now - cache["fetched_at_dt"]).total_seconds() / 60 if cache else None
@@ -721,9 +824,17 @@ def run_once(dry_run: bool = False, allow_fetch: bool = True) -> None:
     log.info(f"{len(games)} NFL games listed in the next {HORIZON_MIN // 60}h · "
              f"{sum(g.slug in bets for g in games)} already bet · sharp snapshot {snap_txt}")
 
+    # DraftKings' line, only for a bet that is due now and has no fresh Odds API line
+    due = [g for g in games if g.slug not in bets
+           and 0 < (g.kickoff - now).total_seconds() / 60 <= FORCE_MIN
+           and not pick_line(sharp_for(g, cache) if cache else None, age,
+                             required_age_min(FORCE_MIN), None)[1]]
+    dk_cache = fetch_dk(due, now) if due else None
+
     written = last_snapshot_written(conn, [g.slug for g in games]) if not dry_run else {}
     todo: list[tuple] = []          # (game, sharp, cands, chosen, kind, stake)
-    closes: list[tuple] = []        # (trade_id, fair, mid, book, entry, bid, ask)
+    closes: list[tuple] = []        # (trade_id, fair, book, entry): the sharp close
+    pm_closes: list[tuple] = []     # (trade_id, entry, CLOB book): Polymarket's, on its own
     for g in games:
         mins = (g.kickoff - now).total_seconds() / 60
         req = required_age_min(mins)
@@ -731,23 +842,24 @@ def run_once(dry_run: bool = False, allow_fetch: bool = True) -> None:
 
         if g.slug in bets:          # read the close for a game already bet
             b = bets[g.slug]
+            if 0 < mins <= CLOSE_MIN:   # every cycle: the last read before kick-off wins
+                pm_closes.append((b["id"], float(b["entry_price"]), fetch_book(b["pm_token_id"])))
             if b["closing_price"] is None and 0 < mins <= CLOSE_MIN and sh and age is not None and age <= 8:
                 hit = [c for c in candidates(g, sh) if c.token_id == b["pm_token_id"]]
                 if hit and hit[0].source != "pm_mid":
-                    c = hit[0]
-                    closes.append((b["id"], c.fair_raw, 0.5 * (c.bid + c.ask), sh.book,
-                                   float(b["entry_price"]), c.bid, c.ask))
+                    closes.append((b["id"], hit[0].fair_raw, sh.book, float(b["entry_price"])))
             continue
         if req is None:
             continue
 
-        fresh = sh is not None and age is not None and age <= req + 5
-        cands = candidates(g, sh if sh else None)
+        sh, fresh = pick_line(sh, age, req,
+                              sharp_for(g, dk_cache) if dk_cache and mins <= FORCE_MIN else None)
+        if sh is None and mins > FORCE_MIN:
+            log.info(f"  {g.title:<28} {mins:6.0f}m  no fresh sharp line — waiting")
+            continue
+        cands = candidates(g, sh)
         if not cands:
             log.info(f"  {g.title:<28} {mins:6.0f}m  no book passes the gates")
-            continue
-        if sh is None and mins > FORCE_MIN:
-            log.info(f"  {g.title:<28} {mins:6.0f}m  no sharp line matched yet — waiting")
             continue
         ver = verify(cands)
         sane = [c for c in ver if c.ev <= IMPLAUSIBLE_EV_PCT]
@@ -781,7 +893,7 @@ def run_once(dry_run: bool = False, allow_fetch: bool = True) -> None:
 
     if dry_run:
         log.info(f"DRY RUN — {sum(1 for t in todo if t[4])} bets would be placed, "
-                 f"{len(closes)} closes read; nothing written")
+                 f"{len(pm_closes)} PM and {len(closes)} sharp closes read; nothing written")
         return
 
     placed = 0
@@ -795,16 +907,17 @@ def run_once(dry_run: bool = False, allow_fetch: bool = True) -> None:
             write_candidates(conn, g, sh, cands, now, chosen, tid)
         elif chosen:
             write_candidates(conn, g, sh, [chosen], now, chosen, tid)
-    for tid, fair, mid, book, entry, cbid, cask in closes:
+    for tid, entry, book in pm_closes:
+        mid = pm_close.record_live(conn, tid, entry, book)
+        log.info(f"  close pt#{tid}: " + ("no two-sided book on the bought token this cycle" if mid is None
+                 else f"PM mid {mid:.3f} vs entry {entry:.3f} → pm_clv {mid / entry - 1:+.2%}"))
+    for tid, fair, book, entry in closes:
         with conn.cursor() as cur:
-            cur.execute("""UPDATE paper_trades SET closing_price = %s, clv = %s, clv_source = %s,
-                                  pm_closing_price = %s, pm_closing_at = now(), pm_clv = %s,
-                                  pm_closing_bid = %s, pm_closing_ask = %s
+            cur.execute("""UPDATE paper_trades SET closing_price = %s, clv = %s, clv_source = %s
                             WHERE id = %s AND closing_price IS NULL""",
-                        (round(fair, 5), round(fair / entry - 1, 5), f"{book}_close_nfl",
-                         round(mid, 4), round(mid / entry - 1, 5), cbid, cask, tid))
+                        (round(fair, 5), round(fair / entry - 1, 5), f"{book}_close_nfl", tid))
         log.info(f"  close pt#{tid}: sharp fair {fair:.3f} vs entry {entry:.3f} → CLV {fair / entry - 1:+.2%}")
-    log.info(f"placed {placed} · closes {len(closes)}")
+    log.info(f"placed {placed} · closes {len(pm_closes)} PM, {len(closes)} sharp")
 
 
 # ── settlement ───────────────────────────────────────────────────────────────
@@ -982,6 +1095,10 @@ def settle() -> int:
         n += 1
     log.info(f"settled {n} of {len(pending)} finished NFL trades")
     provisional(conn, pending, verdicts)
+    try:                            # a close the live read missed, from price history
+        pm_close.fill_from_history(conn, STRATEGY_NAME)
+    except Exception:               # noqa: BLE001
+        log.exception("history close fill failed — settlement is unaffected")
     return n
 
 
@@ -994,6 +1111,7 @@ def report() -> None:
             SELECT pt.id, pt.placed_at, pt.outcome, pt.entry_price, pt.stake_units, pt.result,
                    pt.payout_units, pt.confidence AS kind, pt.clv, pt.pm_clv,
                    (pt.sharp_consensus_sources->>'ev_pct')::float AS ev,
+                   COALESCE((pt.sharp_consensus_sources->>'obs_version')::int, 1) AS obs,
                    pt.sharp_consensus_sources->>'fair_source' AS src
               FROM paper_trades pt JOIN strategies s ON s.id = pt.strategy_id
              WHERE s.name = %s ORDER BY pt.placed_at""", (STRATEGY_NAME,))
@@ -1001,12 +1119,13 @@ def report() -> None:
     if not rows:
         print("no NFL trades yet")
         return
-    print(f"{'':8}{'n':>4}{'settled':>9}{'won':>5}{'stake':>8}{'net P&L':>9}{'yield':>8}"
+    print(f"{'':10}{'n':>4}{'settled':>9}{'won':>5}{'stake':>8}{'net P&L':>9}{'yield':>8}"
           f"{'avg EV':>8}{'avg CLV':>9}")
-    for kind in ("edge", "forced", None):
-        sub = [r for r in rows if kind is None or r["kind"] == kind]
+    for obs, kind in [(o, k) for o in sorted({r["obs"] for r in rows}) for k in ("edge", "forced", None)]:
+        sub = [r for r in rows if r["obs"] == obs and (kind is None or r["kind"] == kind)]
         if not sub:
             continue
+        label = f"v{obs} {kind or 'ALL'}"
         st = [r for r in sub if r["result"]]
         stake = sum(float(r["stake_units"]) for r in st)
         # payout_units is GROSS; the taker fee is stake·0.05·(1−ask)
@@ -1014,7 +1133,7 @@ def report() -> None:
         pnl = sum(float(r["payout_units"] or 0) - float(r["stake_units"]) for r in st) - fee
         evs = [r["ev"] for r in sub if r["ev"] is not None]
         clvs = [float(r["clv"]) for r in sub if r["clv"] is not None]
-        print(f"{(kind or 'ALL'):<8}{len(sub):>4}{len(st):>9}{sum(r['result'] == 'won' for r in st):>5}"
+        print(f"{label:<10}{len(sub):>4}{len(st):>9}{sum(r['result'] == 'won' for r in st):>5}"
               f"{stake:>8.1f}{pnl:>+9.2f}{(100 * pnl / stake if stake else 0):>+7.1f}%"
               f"{(sum(evs) / len(evs) if evs else 0):>+7.2f}%"
               f"{(100 * sum(clvs) / len(clvs) if clvs else float('nan')):>+8.2f}%")

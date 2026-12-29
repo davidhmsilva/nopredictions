@@ -229,3 +229,107 @@ def test_espn_finals_is_empty_when_espn_is_down(monkeypatch):
         raise RuntimeError("no network")
     monkeypatch.setattr(na.requests, "get", boom)
     assert na._espn_finals() == {}
+
+
+# ── obs_version 2: no bet is priced off an old line ──────────────────────────
+
+def _dk_block(home_ml="-230", away_ml="+190"):
+    c = lambda **k: {"close": k, "open": {"odds": "-999", "line": "-99"}}          # noqa: E731
+    return [{"provider": {"name": "DraftKings"},
+             "moneyline": {"home": c(odds=home_ml), "away": c(odds=away_ml)},
+             "pointSpread": {"home": c(line="-5.5", odds="-110"), "away": c(line="+5.5", odds="-110")},
+             "total": {"over": c(line="o44.5", odds="-105"), "under": c(line="u44.5", odds="-115")}}]
+
+
+def _dk_cache(now, odds=None):
+    mk = na.dk_markets(odds or _dk_block(), "Philadelphia Eagles", "Washington Commanders")
+    return {"fetched_at_dt": now, "data": [{
+        "home_team": "Philadelphia Eagles", "away_team": "Washington Commanders",
+        "commence_time": KO.isoformat(), "bookmakers": [{"key": na.DK_BOOK, "markets": mk}]}]}
+
+
+@pytest.mark.parametrize("raw,dec", [("+150", 2.5), ("-200", 1.5), ("EVEN", 2.0), ("-100", 2.0),
+                                     (None, None), ("OFF", None), ("50", None)])
+def test_american_odds(raw, dec):
+    got = na.american_to_decimal(raw)
+    assert got is None if dec is None else got == pytest.approx(dec)
+
+
+def test_dk_markets_reads_the_current_line_and_drops_half_a_market():
+    mk = {m["key"]: m["outcomes"] for m in na.dk_markets(_dk_block(), "H", "A")}
+    assert [(o["name"], o["point"]) for o in mk["spreads"]] == [("H", -5.5), ("A", 5.5)]
+    assert [(o["name"], o["point"]) for o in mk["totals"]] == [("Over", 44.5), ("Under", 44.5)]
+    broken = _dk_block(away_ml="OFF")
+    broken[0]["pointSpread"]["away"]["close"]["line"] = "+6.5"
+    assert [m["key"] for m in na.dk_markets(broken, "H", "A")] == ["totals"]
+    assert na.dk_markets([{"provider": {"name": "ESPN BET"}}], "H", "A") is None
+    assert na.dk_markets(None, "H", "A") is None
+
+
+def test_a_draftkings_price_never_reads_as_a_pinnacle_one():
+    g = na.game_from_event(_event([
+        _mkt("moneyline", "Commanders vs. Eagles", ["Commanders", "Eagles"], 0.32, 0.33),
+        _mkt("spreads", "Spread: Eagles (-4.5)", ["Eagles", "Commanders"], 0.55, 0.56, line=-4.5)]))
+    sh = na.sharp_for(g, _dk_cache(datetime.now(timezone.utc)))
+    assert sh.book == na.DK_SHARP and sh.ml["Philadelphia Eagles"][0] > 0.6
+    assert {c.source for c in na.candidates(g, sh)} == {"dk_exact", "dk_model"}
+
+
+def test_an_old_line_is_never_picked():
+    pin, dk = _sharp(), object()
+    assert na.pick_line(pin, 10, 20, dk) == (pin, True)
+    assert na.pick_line(pin, 26, 20, dk) == (dk, False)
+    assert na.pick_line(pin, 2850, 20, None) == (None, False)
+    assert na.pick_line(None, None, 20, dk) == (dk, False)
+
+
+def test_a_bet_due_outranks_a_close_due():
+    now = datetime.now(timezone.utc)
+    mk = lambda slug, m: na.Game(**{**na.game_from_event(_event([])).__dict__, "slug": slug,   # noqa: E731
+                                    "kickoff": now + timedelta(minutes=m)})
+    old = {"fetched_at_dt": now - timedelta(hours=5)}
+    bets = {"a": {"closing_price": None}}
+    assert na._odds_needed([mk("a", 5)], bets, old, now) == "close"
+    assert na._odds_needed([mk("a", 5), mk("b", 30)], bets, old, now) == "force"
+    assert na._odds_needed([mk("b", 600)], {}, old, now) == "edge"
+
+
+@pytest.mark.parametrize("mins,dk,source", [(30, True, "dk"), (30, False, "pm_mid"), (300, True, None)])
+def test_run_with_a_two_day_old_snapshot(monkeypatch, mins, dk, source):
+    """The 2026-12 failure end to end: credits gone, the last snapshot days old."""
+    now = datetime.now(timezone.utc)
+    ev = _event([_mkt("moneyline", "Commanders vs. Eagles", ["Commanders", "Eagles"], 0.32, 0.33)])
+    g = na.Game(**{**na.game_from_event(ev).__dict__, "kickoff": now + timedelta(minutes=mins)})
+    stale = _dk_cache(now - timedelta(hours=48), _dk_block("+300", "-400"))     # the favourite flipped since
+    stale["data"][0]["bookmakers"][0]["key"] = "pinnacle"
+    stale["remaining"] = 0
+    fresh = _dk_cache(now)
+    for c in (stale, fresh):
+        c["data"][0]["commence_time"] = g.kickoff.isoformat()
+    placed = []
+
+    class Conn:
+        def cursor(self, **k): return self
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def execute(self, *a): pass
+        def fetchone(self): return (20,)
+    monkeypatch.setattr(na, "fetch_pm_games", lambda _n: [g])
+    monkeypatch.setattr(na, "_conn", Conn)
+    monkeypatch.setattr(na, "ensure_strategy", lambda c: 20)
+    monkeypatch.setattr(na, "bet_games", lambda *a: {})
+    monkeypatch.setattr(na, "last_snapshot_written", lambda *a: {})
+    monkeypatch.setattr(na, "write_candidates", lambda *a, **k: None)
+    monkeypatch.setattr(na, "load_cache", lambda: stale)
+    monkeypatch.setattr(na, "fetch_odds", lambda: None)
+    monkeypatch.setattr(na, "fetch_dk", lambda games, n: fresh if dk else None)
+    monkeypatch.setattr(na, "fetch_book", lambda t: {"bid": 0.32, "ask": 0.33, "ask_depth_usd": 9e3}
+                        if t.endswith("|0") else {"bid": 0.67, "ask": 0.68, "ask_depth_usd": 9e3})
+    monkeypatch.setattr(na, "write_trade", lambda c, s, gm, sh, cand, kind, st, n:
+                        placed.append((kind, cand.source, sh.snapshot_at if sh else None)) or 1)
+    na.run_once()
+    if source is None:
+        assert placed == []                       # hours out: wait for a real line
+    else:
+        (kind, src, snap), = placed
+        assert kind == "forced" and src.startswith(source) and snap in (None, now)
